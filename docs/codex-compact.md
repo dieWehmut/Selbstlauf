@@ -66,6 +66,35 @@ model_auto_compact_token_limit = 230400   # 窗口 × 0.9
 irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1 | iex
 ```
 
+这条命令全程在内存与子进程中执行：下载到的实现会以 base64 通过 stdin 交给一个子 PowerShell
+进程（`-Command -`），既不写出临时 `.ps1`，也不按路径加载脚本，因此不受 PowerShell 执行策略影响。
+
+已经 clone 了仓库时，也可以直接以文件方式运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-codex-compact-windows.ps1 -DryRun
+```
+
+#### PowerShell 报"因为在此系统上禁止运行脚本"
+
+执行策略（Windows 客户端默认 `Restricted`）只约束**按路径加载并执行 `.ps1` 文件**的情形，
+例如 `& .\install-codex-compact-windows.ps1` 或双击运行。
+
+上面的 `irm ... | iex` 一键命令把下载到的内容直接交给 `iex` 在内存中执行，不写文件、
+不按路径加载，所以不会触发这个拦截。
+
+如果确实需要以文件方式运行，显式绕过执行策略：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-codex-compact-windows.ps1
+```
+
+若企业组策略（`MachinePolicy` / `UserPolicy`）或 AppLocker 直接禁用了 `powershell.exe`
+本身，`-ExecutionPolicy Bypass` 也不会生效；此时需要由管理员放行，或在允许的环境中执行。
+
+> 脚本被 `iex` 执行（`$PSScriptRoot` 为空）且失败时，只输出 `Write-Warning` 并设置
+> `$LASTEXITCODE`，不会 `exit` 关掉你的 PowerShell 窗口。
+
 ### Linux
 
 ```bash
@@ -151,7 +180,7 @@ bash scripts/install/linux/install-codex-compact-root.sh
 ```powershell
 # Windows
 irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1 | iex
-# 需要带 -Revert 时用脚本块形式：
+# 需要带 -Revert / -DryRun 等参数时用脚本块形式（同样不落盘、不受执行策略影响）：
 & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1'))) -Revert
 ```
 

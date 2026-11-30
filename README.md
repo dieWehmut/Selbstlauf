@@ -213,6 +213,14 @@ irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-co
 curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-root.sh | sh
 ```
 
+Windows 这条命令全程在内存与子进程中执行：它**不会**把 `.ps1` 写到磁盘，也不按路径加载脚本，
+所以在默认的 `Restricted` 执行策略下同样可用，不会出现
+`因为在此系统上禁止运行脚本`。已经 clone 了仓库时，也可以走文件方式：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-codex-compact-windows.ps1 -DryRun
+```
+
 撤销用 `-Revert` / `--revert`，只打印改动用 `-DryRun` / `--dry-run`。脚本会先备份
 `config.toml`，改动后校验，失败自动还原。详见
 [Codex 非 GPT 模型压缩文档](docs/codex-compact.md)。
