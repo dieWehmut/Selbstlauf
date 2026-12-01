@@ -5,6 +5,10 @@ on:
     branches: [main, feature/continuation-watchdog, feature/continuation-pages]
     paths:
       - 'apps/web/**'
+      # The agent terminal checks build and drive the CLI service, so CLI changes
+      # must re-run them; the CLI unit tests below also need this trigger.
+      - 'apps/cli/**'
+      - 'scripts/verify/agent-windows-host.mjs'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/deploy-pages.yml'
@@ -34,6 +38,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify CLI unit and integration behavior
+        run: npm --workspace @ai-cli-bypass/cli test
 
       - name: Verify WebUI unit and component behavior
         run: npm --workspace apps/web test
