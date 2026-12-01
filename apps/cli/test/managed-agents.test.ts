@@ -322,6 +322,32 @@ test('falls back to the direct PTY kill when process-group signaling is denied',
   assert.equal(stopped.status, 'exited');
 });
 
+test('Windows PTY termination never sends a POSIX signal to node-pty', () => {
+  const kills: Array<string | undefined> = [];
+  const groupSignals: number[] = [];
+  const service = new ManagedAgentSessions({ platform: 'win32' });
+  const kill = (service as unknown as { kill: (session: unknown, signal?: string) => void }).kill.bind(service);
+  const session = {
+    pty: {
+      pid: 43210, write: () => undefined, resize: () => undefined,
+      kill: (signal?: string) => { kills.push(signal); },
+      onData: () => ({ dispose: () => undefined }),
+      onExit: () => ({ dispose: () => undefined }),
+    },
+  };
+  const originalKill = process.kill;
+  process.kill = ((pid: number) => { groupSignals.push(pid); return true; }) as typeof process.kill;
+  try {
+    kill(session, 'SIGKILL');
+  } finally {
+    process.kill = originalKill;
+  }
+
+  // node-pty throws when a signal is passed on Windows, so the service must call kill() bare.
+  assert.deepEqual(kills, [undefined]);
+  assert.deepEqual(groupSignals, [], 'Windows has no POSIX process group to signal');
+});
+
 test('terminates an owned process group including its child', { skip: process.platform === 'win32' }, async (t) => {
   const service = new ManagedAgentSessions();
   t.after(() => service.stop());
