@@ -178,7 +178,13 @@ export class ManagedAgentSessions {
       session.view = { ...session.view, status: 'stopping' };
       this.options.onSessionsChanged?.();
       for (const listener of session.listeners) listener();
-      this.kill(session);
+      try {
+        this.kill(session);
+      } catch (error) {
+        // Surface the real cause and keep the session retryable: a later terminate
+        // re-sends the signal instead of waiting on a process that was never told.
+        throw new AgentSessionError(500, `无法结束进程：${errorMessage(error)}`);
+      }
     }
     const timer = setTimeout(() => {
       if (session.view.status !== 'exited') {
@@ -273,4 +279,9 @@ function validateDimensions(cols: unknown, rows: unknown): void {
       (rows as number) < 1 || (rows as number) > 300) {
     throw new AgentSessionError(400, '终端尺寸应为 2–500 列、1–300 行。');
   }
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof AggregateError) return error.message;
+  return error instanceof Error ? error.message : String(error);
 }
