@@ -10,6 +10,45 @@ import { ConfigStore } from '../src/store/config-store.js';
 import { AuditStore } from '../src/store/audit-store.js';
 import type { AgentOutput, AgentSessionView } from '../src/agents/types.js';
 
+test('HTTP reports a failed termination signal with its real reason instead of a generic 500', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-http-kill-fail-'));
+  let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  const backend = {
+    native: true,
+    spawn: () => ({
+      pid: 43_212, write: () => undefined, resize: () => undefined,
+      kill: () => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); },
+      onData: () => ({ dispose: () => undefined }),
+      onExit: (listener: typeof exitListener) => { exitListener = listener; return { dispose: () => undefined }; },
+    }),
+  };
+  const agents = new ManagedAgentSessions({ backend, platform: 'linux' });
+  const server = new WatchdogHttpServer({
+    configStore: new ConfigStore(join(root, 'config.json')), auditStore: new AuditStore(join(root, 'audit.jsonl')),
+    agents, sessions: { list: () => [], pause: () => false, resume: () => false, inject: () => ({ ok: false }) }, port: 0,
+  });
+  await server.start();
+  t.after(async () => { exitListener?.({ exitCode: 0 }); await agents.stop(); await server.stop(); await rm(root, { recursive: true, force: true }); });
+  const origin = server.url();
+  const call = (path: string, method = 'GET') => fetch(`${origin}/api${path}`, { method, headers: { origin } });
+  const launched = await fetch(`${origin}/api/agents`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ tool: 'custom', command: process.execPath }),
+  });
+  const session = await launched.json() as AgentSessionView;
+  const groupSignal = t.mock.method(process, 'kill', () => {
+    throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  });
+  const response = await call(`/agents/${session.id}/terminate`, 'POST');
+  assert.equal(response.status, 500);
+  const body = await response.json() as { error: string };
+  assert.notEqual(body.error, 'internal server error');
+  assert.match(body.error, /^无法结束进程：/u);
+  groupSignal.mock.restore();
+  assert.equal(agents.list()[0]?.status, 'stopping');
+});
+
 test('HTTP starts a real PTY and streams its output across reconnects; writes require the service origin', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'agent-http-'));
   const agents = new ManagedAgentSessions();

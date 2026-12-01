@@ -114,6 +114,46 @@ test('stop finishes even when a terminal never confirms exit', async () => {
   exited?.({ exitCode: 0 });
 });
 
+test('a failed termination signal is reported and can be retried', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'agent-kill-failure-'));
+  let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  const signals: string[] = [];
+  let deny = true;
+  const pty = {
+    pid: 43_211,
+    write: () => undefined,
+    resize: () => undefined,
+    kill: (signal?: string) => {
+      signals.push(signal ?? 'default');
+      if (deny) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      exitListener?.({ exitCode: 0, signal: 15 });
+    },
+    onData: () => ({ dispose: () => undefined }),
+    onExit: (listener: typeof exitListener) => { exitListener = listener; return { dispose: () => undefined }; },
+  };
+  const backend: AgentPtyBackend = { native: true, spawn: () => pty };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', defaultCwd: cwd });
+  t.after(async () => {
+    exitListener?.({ exitCode: 0, signal: 15 });
+    await service.stop();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+  const groupSignal = t.mock.method(process, 'kill', () => {
+    throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  });
+
+  await assert.rejects(service.terminate(session.id), { status: 500, message: '无法结束进程：Process group and direct PTY termination both failed.' });
+  assert.equal(service.output(session.id).session.status, 'stopping');
+  groupSignal.mock.restore();
+
+  deny = false;
+  signals.length = 0;
+  const stopped = await service.terminate(session.id);
+  assert.deepEqual(signals, ['SIGKILL']);
+  assert.equal(stopped.status, 'exited');
+});
+
 test('falls back to the direct PTY kill when process-group signaling is denied', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'agent-kill-fallback-'));
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
