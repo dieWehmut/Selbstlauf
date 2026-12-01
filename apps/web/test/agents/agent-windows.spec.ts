@@ -149,6 +149,41 @@ test('selects the remaining window when clearing a closed window draft fails', a
   }
 });
 
+test('ends a window that is still stopping when the page reloads', async ({ page }) => {
+  await page.goto('/');
+  const session = await launch(page, '仍在退出的窗口');
+  try {
+    await expect(page.getByRole('tabpanel').getByText('终端已连接', { exact: true })).toBeVisible();
+    // A window observed after an interrupted termination reports stopping, not exited.
+    await page.route('**/api/agents', async (route) => {
+      if (route.request().method() !== 'GET') { await route.continue(); return; }
+      const response = await route.fetch();
+      const body = await response.json() as { sessions: AgentSession[] };
+      await route.fulfill({ response, json: {
+        ...body, sessions: body.sessions.map((entry) => entry.id === session.id ? { ...entry, status: 'stopping' as const } : entry),
+      } });
+    });
+    await page.reload();
+    await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(/正在退出/u)).toBeVisible();
+    const end = page.getByRole('button', { name: '结束进程', exact: true });
+    await expect(end).toBeEnabled();
+
+    await page.unroute('**/api/agents');
+    await end.click();
+
+    await expect(page.getByRole('button', { name: '关闭窗口', exact: true })).toBeEnabled();
+    const list = await (await page.request.get('/api/agents')).json() as { sessions: AgentSession[] };
+    expect(list.sessions.find((entry) => entry.id === session.id)?.status).toBe('exited');
+    await page.getByRole('button', { name: '关闭窗口', exact: true }).click();
+    await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveCount(0);
+  } finally {
+    const headers = { origin: new URL(page.url()).origin };
+    await page.request.post(`/api/agents/${session.id}/terminate`, { headers });
+    await page.request.delete(`/api/agents/${session.id}`, { headers });
+  }
+});
+
 test('retains an accepted close through a failed list refresh and recovers afterward', async ({ page }) => {
   await page.goto('/');
   const sessions: AgentSession[] = [];
