@@ -164,9 +164,7 @@ export async function startWatchdogProcess(
     await remoteControl.start(options.remote);
     server.setRemoteControl(remoteControl);
   } catch (error) {
-    await remoteControl.stop();
-    await agents.stop();
-    await server.stop();
+    await Promise.allSettled([remoteControl.stop(), agents.stop(), server.stop()]);
     throw error;
   }
   const pidFile = join(stateDirectory, 'watchdog.pid.json');
@@ -186,10 +184,7 @@ export async function startWatchdogProcess(
       { encoding: 'utf8', mode: 0o600, flag: 'wx' },
     );
   } catch (error) {
-    await remoteControl.stop();
-    await controller?.stop();
-    await agents.stop();
-    await server.stop();
+    await Promise.allSettled([remoteControl.stop(), controller?.stop(), agents.stop(), server.stop()]);
     throw error;
   }
 
@@ -197,24 +192,42 @@ export async function startWatchdogProcess(
   if (controller !== null) await controller.start();
 
   let stopped = false;
+  // Every component must be asked to stop even if an earlier one fails, so a
+  // single stuck terminal cannot leave the listener or PID record behind.
+  const releaseComponents = async (work: readonly (() => Promise<void>)[]) => {
+    const results = await Promise.allSettled(work.map((step) => step()));
+    const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failure !== undefined) throw failure.reason;
+  };
   const stop = async () => {
     if (stopped) return;
     stopped = true;
-    await remoteControl.stop();
-    await controller?.stop();
-    await agents.stop();
-    await server.stop();
     const { rm } = await import('node:fs/promises');
-    await rm(pidFile, { force: true });
+    try {
+      await releaseComponents([
+        () => remoteControl.stop(),
+        async () => { await controller?.stop(); },
+        () => agents.stop(),
+        () => server.stop(),
+      ]);
+    } finally {
+      // The PID record is what a later start checks, so removing it cannot be skipped.
+      await rm(pidFile, { force: true });
+    }
   };
   uninstallProcess = async () => {
     if (stopped) return;
     stopped = true;
-    await remoteControl.stop();
-    await agents.stop();
-    await server.stop();
     const { rm } = await import('node:fs/promises');
-    await rm(pidFile, { force: true });
+    try {
+      await releaseComponents([
+        () => remoteControl.stop(),
+        () => agents.stop(),
+        () => server.stop(),
+      ]);
+    } finally {
+      await rm(pidFile, { force: true });
+    }
   };
   return {
     server,
@@ -323,7 +336,7 @@ async function runCli(): Promise<void> {
     return;
   }
   const processHandle = await startWatchdogProcess(parsed.options);
-  const shutdown = () => void processHandle.stop().finally(() => process.exit(0));
+  const shutdown = () => void processHandle.stop().catch(() => undefined).finally(() => process.exit(0));
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   process.stdout.write(`watchdog listening at ${processHandle.server.url()}\n`);

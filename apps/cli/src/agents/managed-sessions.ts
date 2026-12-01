@@ -201,9 +201,10 @@ export class ManagedAgentSessions {
     this.options.onSessionsChanged?.();
   }
 
+  /** Best effort: one process that ignores termination must not keep the rest alive or reject shutdown. */
   async stop(): Promise<void> {
     this.closed = true;
-    await Promise.all([...this.sessions.keys()].map((id) => this.terminate(id)));
+    await Promise.allSettled([...this.sessions.keys()].map((id) => this.terminate(id)));
   }
 
   private get(id: string): ManagedSession {
