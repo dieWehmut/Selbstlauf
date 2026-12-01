@@ -177,23 +177,28 @@ export class ManagedAgentSessions {
   async terminate(id: string): Promise<AgentSessionView> {
     const session = this.get(id);
     if (session.view.status === 'exited') return this.copyView(session);
-    if (session.view.status === 'running') {
+    const starting = session.view.status === 'running';
+    if (starting) {
       session.view = { ...session.view, status: 'stopping' };
       this.options.onSessionsChanged?.();
       for (const listener of session.listeners) listener();
-      try {
-        this.kill(session);
-      } catch (error) {
-        // Surface the real cause and keep the session retryable: a later terminate
-        // re-sends the signal instead of waiting on a process that was never told.
-        throw new AgentSessionError(500, `无法结束进程：${errorMessage(error)}`);
-      }
     }
+    // Schedule the escalation before the first signal: if that signal throws, the
+    // process must still get a hard kill instead of being left running.
     const timer = setTimeout(() => {
       if (session.view.status !== 'exited') {
         try { this.kill(session, 'SIGKILL'); } catch { /* Exit may be in flight. */ }
       }
     }, 1000);
+    if (starting) {
+      try {
+        this.kill(session);
+      } catch (error) {
+        // Surface the real cause and keep the session retryable: the scheduled hard
+        // kill still runs, and a later terminate re-sends the signal.
+        throw new AgentSessionError(500, `无法结束进程：${errorMessage(error)}`);
+      }
+    }
     let timeout!: ReturnType<typeof setTimeout>;
     try {
       await Promise.race([session.exit, new Promise<never>((_done, reject) => {
@@ -209,6 +214,11 @@ export class ManagedAgentSessions {
     // its process never confirmed exit, so it would otherwise hold its slot forever
     // and block every new launch once the session limit is reached.
     if (session.view.status === 'running') throw new AgentSessionError(409, '请先结束进程，再关闭这个窗口。');
+    // Dropping the record must not leak the process: make a final hard attempt, then
+    // detach so a late exit cannot recreate the window.
+    if (session.view.status === 'stopping') {
+      try { this.kill(session, 'SIGKILL'); } catch { /* Best effort before abandoning. */ }
+    }
     this.sessions.delete(id);
     session.detach();
     this.options.onSessionsChanged?.();
