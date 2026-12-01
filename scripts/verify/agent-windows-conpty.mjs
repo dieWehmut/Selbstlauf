@@ -94,6 +94,22 @@ const banners = {
 };
 
 const created = [];
+
+async function endAndClose(id, label) {
+  const ended = await api(`/api/agents/${encodeURIComponent(id)}/terminate`, { method: 'POST' });
+  if (!check(ended.status === 200 && ended.json?.ok === true,
+    `${label} accepted the end request (${ended.status}: ${ended.json?.error ?? ended.body.slice(0, 160)})`)) return;
+  // Terminate returns {ok}; the window list is what reports the confirmed exit and code.
+  const list = await api('/api/agents');
+  const session = list.json?.sessions.find((entry) => entry.id === id);
+  if (!check(session?.status === 'exited' && Number.isInteger(session?.exitCode),
+    `${label} confirms a real ConPTY exit (${session?.status}/${session?.exitCode})`)) return;
+  const removed = await api(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (check(removed.status === 200 && removed.json?.ok === true, `${label} closes its exited window (${removed.status})`)) {
+    const index = created.indexOf(id);
+    if (index >= 0) created.splice(index, 1);
+  }
+}
 try {
   const health = await waitForHealth();
   check(health.ok === true, 'the service runs natively on Windows (ConPTY host)');
@@ -120,6 +136,7 @@ try {
     const seen = await waitForOutput(launched.json.id, banners[tool], 120_000);
     check(banners[tool].test(flat(seen)), `${tool}: its own TUI reached the output stream`);
     notes.push(`      ${tool} first screen: ${flat(seen).slice(0, 140)}`);
+    await endAndClose(launched.json.id, `${tool} ConPTY window`);
   }
 
   // Input round trip on a real ConPTY. The command line echoes what was typed and then prints the
@@ -140,6 +157,7 @@ try {
     const occurrences = flat(seen).split(marker).length - 1;
     check(occurrences >= 2, `typed text reached the process and its output came back (${occurrences} occurrences)`);
     notes.push(`      ${flat(seen).slice(-160)}`);
+    await endAndClose(shell.json.id, 'ConPTY shell');
   }
 } catch (error) {
   notes.push(`FAIL  the run threw: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
