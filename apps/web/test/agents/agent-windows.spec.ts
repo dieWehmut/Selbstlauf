@@ -155,8 +155,14 @@ test('ends a window that is still stopping when the page reloads', async ({ page
   try {
     await expect(page.getByRole('tabpanel').getByText('终端已连接', { exact: true })).toBeVisible();
     // A window observed after an interrupted termination reports stopping, not exited.
+    // Only the list fetch the page issues while reloading is rewritten; API reads made
+    // through page.request share this route and must fall through untouched.
     await page.route('**/api/agents', async (route) => {
-      if (route.request().method() !== 'GET') { await route.continue(); return; }
+      const request = route.request();
+      if (request.method() !== 'GET' || request.resourceType() !== 'fetch' || request.url().includes('/api/agents/')) {
+        await route.fallback();
+        return;
+      }
       const response = await route.fetch();
       const body = await response.json() as { sessions: AgentSession[] };
       const sessions = body.sessions.map((entry) => entry.id === session.id ? { ...entry, status: 'stopping' as const } : entry);
