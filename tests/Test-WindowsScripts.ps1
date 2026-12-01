@@ -36,7 +36,8 @@ $script:EntryPoints = @(
     'install-codex-windows.ps1',
     'uninstall-codex-windows.ps1',
     'install-opencode-windows.ps1',
-    'uninstall-opencode-windows.ps1'
+    'uninstall-opencode-windows.ps1',
+    'install-codex-compact-windows.ps1'
 )
 
 $script:ExpectedTools = [ordered]@{
@@ -1485,6 +1486,126 @@ function Test-DependencyIsolation {
     }
 }
 
+function Test-CompactEntryAvoidsExecutionPolicy {
+    # A temporary .ps1 executed by path is subject to the execution policy: the
+    # default Restricted policy answers with "running scripts is disabled on this
+    # system", which is exactly how `irm ... | iex` used to fail for users who are
+    # not allowed to run script files. The download branch therefore has to stay
+    # off the disk entirely.
+    $entryPath = Join-Path $script:RepositoryRoot 'install-codex-compact-windows.ps1'
+    $source = [System.IO.File]::ReadAllText($entryPath)
+
+    Assert-True (-not $source.Contains('& $temporary')) 'The compact entry point runs a temporary script by path, which the execution policy blocks.'
+    Assert-True (-not $source.Contains('selbstlauf-compact-')) 'The compact entry point still writes a selbstlauf-compact-*.ps1 temporary file.'
+    Assert-True (-not ($source -match 'GetTempPath\(\)')) 'The compact entry point builds a temporary path for the downloaded implementation.'
+
+    Assert-True ($source.Contains('[scriptblock]::Create(')) 'The compact entry point does not run the downloaded text as an in-memory scriptblock.'
+    Assert-True ($source.Contains('-Command -')) 'The compact entry point does not hand the downloaded text to a child host over stdin.'
+    Assert-True ($source.Contains('pwsh.exe')) 'The compact entry point does not look for the PowerShell 7 child host.'
+    Assert-True ($source.Contains('LASTEXITCODE')) 'The compact entry point does not forward the child exit code.'
+}
+
+function Test-CompactEntryRunsUnderRestrictedPolicy {
+    # The mechanism is exercised for real: a child host started with
+    # -ExecutionPolicy Restricted runs the entry point text from memory, with the
+    # download swapped for the local implementation so the test never needs the
+    # network.
+    $context = New-TestContext
+    try {
+        $entryPath = Join-Path $script:RepositoryRoot 'install-codex-compact-windows.ps1'
+        $implPath = Join-Path $script:RepositoryRoot 'scripts\install\windows\install-codex-compact-windows.ps1'
+        $corePath = Join-Path $script:RepositoryRoot 'scripts\install\codex_compact_config.py'
+        Assert-True (Test-Path -LiteralPath $corePath -PathType Leaf) "Missing compaction core: $corePath"
+        Assert-True (Test-Path -LiteralPath $implPath -PathType Leaf) "Missing compact implementation: $implPath"
+
+        $configPath = Join-Path $context.Root 'compact config.toml'
+        # The patcher refuses a config without a selected provider, so the fixture
+        # mirrors the shape of a real config.toml instead of a bare provider table.
+        $providerConfig = 'model_provider = "OpenAI"' + [Environment]::NewLine +
+            '[model_providers.OpenAI]' + [Environment]::NewLine +
+            'name = "OpenAI"' + [Environment]::NewLine +
+            'base_url = "https://example.invalid/v1"' + [Environment]::NewLine +
+            'wire_api = "responses"' + [Environment]::NewLine
+        Write-TestText -Path $configPath -Text $providerConfig -Encoding (New-Object System.Text.UTF8Encoding($false))
+
+        # Double-quoted lines with escaped dollars: the fixture itself contains
+        # single quotes, so single-quoted concatenation would need tripled quotes.
+        $innerLines = @(
+            "`$ErrorActionPreference = 'Stop'"
+            # The implementation is patched on disk as well: it runs inside a
+            # grandchild process, where a function override defined here would be
+            # invisible, and the real core download would need the network.
+            "`$tempDirectory = [System.IO.Path]::GetTempPath()"
+            "`$tempBefore = @(Get-ChildItem -LiteralPath `$tempDirectory -Filter 'selbstlauf-compact-*.ps1' -ErrorAction SilentlyContinue).Count"
+            "`$source = [System.IO.File]::ReadAllText('__ENTRY__')"
+            "`$download = '`$entryText = [string](Invoke-RestMethod -Uri `$entryUrl -UseBasicParsing)'"
+            "if (-not `$source.Contains(`$download)) { throw 'the compact entry point lost its download line' }"
+            "`$replacement = '`$entryText = [string]([System.IO.File]::ReadAllText(''__IMPL__''))'"
+            "`$source = `$source.Replace(`$download, `$replacement)"
+            "`$block = [scriptblock]::Create(`$source)"
+            "& `$block -DryRun -Config '__CONFIG__'"
+            "`$tempAfter = @(Get-ChildItem -LiteralPath `$tempDirectory -Filter 'selbstlauf-compact-*.ps1' -ErrorAction SilentlyContinue).Count"
+            "if (`$tempAfter -ne `$tempBefore) { throw 'the compact entry point wrote a temporary script file' }"
+            "Write-Output 'RESTRICTED-OK'"
+        )
+        $inner = ($innerLines -join [Environment]::NewLine)
+
+        # The implementation fetches its core over the network whenever it runs
+        # outside a checkout ($PSScriptRoot is empty inside a scriptblock). A patched
+        # copy that reads the core from the repository keeps this test offline.
+        $implText = [System.IO.File]::ReadAllText($implPath)
+        $coreDownload = '$text = [string](Invoke-RestMethod -Uri $CoreUrl -UseBasicParsing)'
+        Assert-True ($implText.Contains($coreDownload)) "The compaction implementation lost its core download line."
+        $patchedImplPath = Join-Path $context.Root "patched implementation.ps1"
+        $coreReadExpression = '$text = [string]([System.IO.File]::ReadAllText('' CORE ''))'
+        $coreReadExpression = $coreReadExpression.Replace(' CORE ', $corePath)
+        $patchedImplText = $implText.Replace($coreDownload, $coreReadExpression)
+        [System.IO.File]::WriteAllText($patchedImplPath, $patchedImplText, (New-Object System.Text.UTF8Encoding($false)))
+
+        $inner = $inner.Replace('__ENTRY__', $entryPath).Replace('__IMPL__', $patchedImplPath).Replace('__CONFIG__', $configPath)
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inner))
+
+        # New-TestContext replaced PATH with the fake npm directory only, and the
+        # implementation refuses to run without a real Python, so the interpreter is
+        # resolved against the PATH that was saved before the fixture took over and
+        # then re-exposed to the child process.
+        $originalPath = [string]$context.SavedEnvironment['Path']
+        $pythonDirectory = $null
+        foreach ($candidateName in @('python.exe', 'py.exe')) {
+            foreach ($directory in @($originalPath -split ';')) {
+                if ([string]::IsNullOrWhiteSpace($directory)) { continue }
+                $candidatePath = Join-Path $directory.Trim('"') $candidateName
+                if (Test-Path -LiteralPath $candidatePath -PathType Leaf) {
+                    $pythonDirectory = Split-Path -Parent $candidatePath
+                    break
+                }
+            }
+            if ($null -ne $pythonDirectory) { break }
+        }
+        Assert-True ($null -ne $pythonDirectory) 'Python is needed to exercise the compact installer end to end.'
+        Set-ProcessEnvironmentValue 'Path' ($pythonDirectory + ';' + $env:Path)
+
+        # The child is started with its streams redirected to files: merging them
+        # into this process makes PowerShell try to decode the child Error stream as
+        # CLIXML, which corrupts the message we need on failure.
+        $stdoutPath = Join-Path $context.Root "restricted stdout.txt"
+        $stderrPath = Join-Path $context.Root "restricted stderr.txt"
+        $process = Start-Process -FilePath $script:PowerShellExe -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Restricted', '-EncodedCommand', $encoded
+        ) -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        $output = ""
+        foreach ($streamPath in @($stdoutPath, $stderrPath)) {
+            if (Test-Path -LiteralPath $streamPath -PathType Leaf) { $output += [System.IO.File]::ReadAllText($streamPath) }
+        }
+        Assert-Equal 0 $process.ExitCode "The compact entry point failed under the Restricted execution policy:$([Environment]::NewLine)$output"
+        Assert-True ($output.Contains('RESTRICTED-OK')) "The compact entry point did not reach the end of the flow:$([Environment]::NewLine)$output"
+        Assert-True ($output.Contains('Dry run only')) "The compact entry point did not run the implementation dry run:$([Environment]::NewLine)$output"
+    }
+    finally {
+        Remove-TestContext $context
+    }
+}
+
 if (Test-Path -LiteralPath $script:CorePath -PathType Leaf) {
     . $script:CorePath
 }
@@ -1524,6 +1645,8 @@ Invoke-Test 'local entry points select the correct action' { Test-LocalEntryPoin
 Invoke-Test 'remote bootstrap repairs wrappers and avoids repeat work' { Test-RemoteBootstrap }
 Invoke-Test 'remote preflight rejects conflicting permission formats' { Test-RemotePreflightRejectsPermissionConflicts }
 Invoke-Test 'tests isolate real npm and user PATH' { Test-DependencyIsolation }
+Invoke-Test 'compact entry point avoids the execution policy' { Test-CompactEntryAvoidsExecutionPolicy }
+Invoke-Test 'compact entry point runs under Restricted policy' { Test-CompactEntryRunsUnderRestrictedPolicy }
 
 Assert-Equal $script:RealUserPathBefore ([Environment]::GetEnvironmentVariable('Path', 'User')) 'The suite changed the real user PATH.'
 
