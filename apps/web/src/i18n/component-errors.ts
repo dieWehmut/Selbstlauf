@@ -10,6 +10,7 @@ export function componentError(message: string, locale?: Locale): string {
     [/^找不到命令 (.*)，请安装该工具或填写可执行文件的完整路径。$/u, '找不到命令 {command}，请安装该工具或填写可执行文件的完整路径。', 'command'],
     [/^启动失败：([\s\S]*)$/u, '启动失败：{detail}', 'detail'],
     [/^无法加载本机终端组件：([\s\S]*)$/u, '无法加载本机终端组件：{detail}', 'detail'],
+    [/^无法结束进程：([\s\S]*)$/u, '无法结束进程：{detail}', 'detail'],
     [/^(\w+) 必须是非空的单行文字。$/u, '{field} 必须是非空的单行文字。', 'field'],
   ];
   for (const [pattern, source, key] of patterns) {

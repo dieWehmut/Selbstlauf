@@ -380,6 +380,7 @@ export const componentMessages: Translations = {
   '智能体窗口不存在。': { zhTW: '智能體視窗不存在。', en: 'The agent window does not exist.', ja: 'エージェントのウィンドウが存在しません。' },
   '该进程已结束或正在退出，不能再输入。': { zhTW: '此程序已結束或正在結束，無法再輸入。', en: 'The process has exited or is stopping and cannot accept input.', ja: 'プロセスは終了済みか終了処理中のため、入力できません。' },
   '无法加载本机终端组件：{detail}': { zhTW: '無法載入本機終端機元件：{detail}', en: 'Could not load the local terminal component: {detail}', ja: 'ローカルの端末コンポーネントを読み込めませんでした：{detail}' },
+  '无法结束进程：{detail}': { zhTW: '無法結束程序：{detail}', en: 'Could not end the process: {detail}', ja: 'プロセスを終了できませんでした：{detail}' },
   '启动参数必须是对象。': { zhTW: '啟動參數必須是物件。', en: 'Launch parameters must be an object.', ja: '起動パラメーターにはオブジェクトが必要です。' },
   '请选择支持的智能体，或使用自定义命令。': { zhTW: '請選擇支援的智能體，或使用自訂命令。', en: 'Choose a supported agent or use a custom command.', ja: '対応するエージェントを選ぶか、カスタムコマンドを使用してください。' },
   '{field} 必须是非空的单行文字。': { zhTW: '{field} 必須是非空的單行文字。', en: '{field} must be nonempty single-line text.', ja: '{field} には空でない 1 行のテキストが必要です。' },
