@@ -180,6 +180,72 @@ test('a terminal stuck in stopping can still be abandoned so its window slot is 
   await service.stop();
 });
 
+test('a failed first signal still schedules the hard-kill fallback', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'agent-kill-fallback-timer-'));
+  let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  const signals: string[] = [];
+  const pty = {
+    pid: 43_213,
+    write: () => undefined,
+    resize: () => undefined,
+    kill: (signal?: string) => {
+      signals.push(signal ?? 'default');
+      if (signals.length === 1) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      exitListener?.({ exitCode: 0, signal: 9 });
+    },
+    onData: () => ({ dispose: () => undefined }),
+    onExit: (listener: typeof exitListener) => { exitListener = listener; return { dispose: () => undefined }; },
+  };
+  const backend: AgentPtyBackend = { native: true, spawn: () => pty };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', defaultCwd: cwd });
+  t.after(async () => {
+    exitListener?.({ exitCode: 0, signal: 9 });
+    await service.stop();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+  const groupSignal = t.mock.method(process, 'kill', () => {
+    throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  });
+  await assert.rejects(service.terminate(session.id), { status: 500 });
+  groupSignal.mock.restore();
+  assert.deepEqual(signals, ['SIGHUP'], 'only the first, failed signal has run so far');
+
+  // The scheduled fallback must still fire even though the first signal threw.
+  const deadline = Date.now() + 3000;
+  while (signals.length < 2 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual(signals, ['SIGHUP', 'SIGKILL']);
+  assert.equal(service.output(session.id).session.status, 'exited');
+});
+
+test('abandoning a stuck window still sends a final kill and never resurrects it', async () => {
+  let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  const signals: string[] = [];
+  const backend: AgentPtyBackend = {
+    native: true,
+    spawn: () => ({
+      pid: 4_000_030, write: () => undefined, resize: () => undefined,
+      kill: (signal?: string) => { signals.push(signal ?? 'default'); },
+      onData: () => ({ dispose: () => undefined }),
+      onExit: (listener: typeof exitListener) => { exitListener = listener; return { dispose: () => undefined }; },
+    }),
+  };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', maxSessions: 1, defaultCwd: process.cwd() });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+  await assert.rejects(service.terminate(session.id), { status: 409 });
+  const beforeRemove = signals.length;
+
+  service.remove(session.id);
+
+  // Abandoning must make one more attempt instead of leaving the process running forever.
+  assert.ok(signals.slice(beforeRemove).includes('SIGKILL'), `expected a final SIGKILL, saw ${JSON.stringify(signals.slice(beforeRemove))}`);
+  assert.equal(service.list().length, 0);
+  // A late exit from the abandoned process must not re-create its window.
+  exitListener?.({ exitCode: 0 });
+  assert.equal(service.list().length, 0);
+  await service.stop();
+});
+
 test('removing a running terminal is still refused', async () => {
   const backend: AgentPtyBackend = {
     native: true,
