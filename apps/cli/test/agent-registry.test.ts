@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { agentCatalog } from '../src/agents/catalog.js';
 import { AGENT_TOOLS } from '../src/agents/types.js';
-import { AGENT_REGISTRY } from '../src/agents/registry.js';
+import { AGENT_REGISTRY, agentInstallCommand } from '../src/agents/registry.js';
 import { ManagedAgentSessions } from '../src/agents/managed-sessions.js';
 
 test('the registry covers every current AgentRouter guide without duplicate identities', () => {
@@ -17,6 +17,56 @@ test('the registry covers every current AgentRouter guide without duplicate iden
   for (const page of pages) assert.ok(guides.includes(page), page);
   assert.deepEqual(AGENT_REGISTRY.map((entry) => entry.id).sort(), [...AGENT_TOOLS].sort());
   assert.equal(new Set(AGENT_REGISTRY.map((entry) => entry.id)).size, AGENT_REGISTRY.length);
+});
+
+test('the complete registry produces stable catalog entries without GUI npm installers', async () => {
+  // A foreign platform keeps this regression independent of applications installed on the test host.
+  const platform: NodeJS.Platform = process.platform === 'win32' ? 'linux' : 'win32';
+  const env = { PATH: '', SHELL: '/definitely/missing/selbstlauf-shell' };
+  const defaultCwd = tmpdir();
+  const catalogs = await Promise.all(Array.from({ length: 8 }, () => agentCatalog(platform, env, defaultCwd)));
+  const [catalog, ...repeated] = catalogs;
+
+  assert.ok(catalog);
+  assert.ok(AGENT_REGISTRY.length >= 20, 'the scalability regression must cover all catalog tools');
+  assert.equal(catalog.platform, platform);
+  assert.equal(catalog.defaultCwd, defaultCwd);
+  assert.equal(catalog.tools.length, AGENT_REGISTRY.length);
+  assert.deepEqual(catalog.tools.map(({ id }) => id), AGENT_REGISTRY.map(({ id }) => id));
+  assert.equal(new Set(catalog.tools.map(({ id }) => id)).size, AGENT_REGISTRY.length);
+  for (const result of repeated) assert.deepEqual(result, catalog);
+
+  for (const [index, preset] of AGENT_REGISTRY.entries()) {
+    const tool = catalog.tools[index]!;
+    const installCommand = agentInstallCommand(preset, platform);
+    const tracksInstallation = preset.kind !== 'shell' && preset.kind !== 'custom';
+    assert.equal(tool.id, preset.id);
+    assert.equal(tool.label, preset.label);
+    assert.equal(tool.kind, preset.kind);
+    assert.equal(tool.command, null, preset.id);
+    assert.equal(tool.available, preset.id === 'custom', preset.id);
+    assert.equal(tool.launchable, preset.kind !== 'desktop' && preset.kind !== 'extension', preset.id);
+    assert.deepEqual(tool.defaultArgs, preset.defaultArgs ?? [], preset.id);
+    assert.equal(tool.installation === undefined, !tracksInstallation, preset.id);
+    assert.equal(tool.installation?.status, tracksInstallation ? 'unknown' : undefined, preset.id);
+    assert.equal(tool.installCommand, installCommand, preset.id);
+    assert.equal(tool.installUrl, preset.installUrl, preset.id);
+    assert.equal(tool.docsUrl, preset.docsUrl, preset.id);
+    assert.deepEqual(tool.guideUrls, preset.guideUrls, preset.id);
+    assert.deepEqual(Object.keys(tool).sort(), [
+      'available', 'command', 'defaultArgs', 'id', 'kind', 'label', 'launchable',
+      ...(tracksInstallation ? ['installation'] : []),
+      ...(installCommand === undefined ? [] : ['installCommand']),
+      ...(preset.installUrl === undefined ? [] : ['installUrl']),
+      ...(preset.docsUrl === undefined ? [] : ['docsUrl']),
+      ...(preset.guideUrls === undefined ? [] : ['guideUrls']),
+    ].sort(), preset.id);
+  }
+
+  for (const preset of AGENT_REGISTRY.filter(({ kind }) => kind === 'desktop' || kind === 'extension')) {
+    assert.equal(agentInstallCommand(preset, 'linux'), undefined, preset.id);
+    assert.equal(agentInstallCommand(preset, 'win32'), undefined, preset.id);
+  }
 });
 
 test('catalog preserves missing CLI choices and offers publisher guides for desktop and extension tools', async () => {
