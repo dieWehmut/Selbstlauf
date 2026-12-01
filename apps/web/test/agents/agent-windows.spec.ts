@@ -171,7 +171,7 @@ test('ends a window that is still stopping when the page reloads', async ({ page
     await page.reload();
     await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText(/正在退出/u)).toBeVisible();
-    const end = page.getByRole('button', { name: '结束进程', exact: true });
+    const end = page.getByRole('button', { name: '再次结束', exact: true });
     await expect(end).toBeEnabled();
 
     await page.unroute('**/api/agents');
@@ -183,9 +183,10 @@ test('ends a window that is still stopping when the page reloads', async ({ page
     await page.getByRole('button', { name: '关闭窗口', exact: true }).click();
     await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveCount(0);
   } finally {
+    // The page itself already ended and closed this window; cleanup is best effort.
     const headers = { origin: new URL(page.url()).origin };
-    await page.request.post(`/api/agents/${session.id}/terminate`, { headers });
-    await page.request.delete(`/api/agents/${session.id}`, { headers });
+    await page.request.post(`/api/agents/${session.id}/terminate`, { headers }).catch(() => undefined);
+    await page.request.delete(`/api/agents/${session.id}`, { headers }).catch(() => undefined);
   }
 });
 
