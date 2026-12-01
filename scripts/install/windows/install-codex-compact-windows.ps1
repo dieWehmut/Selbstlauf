@@ -149,7 +149,7 @@ function Install-ContextHandoff {
     $codexCandidates = @(Get-Command 'codex' -CommandType Application -ErrorAction SilentlyContinue)
     if ($codexCandidates.Count -eq 0) {
         Write-Host '  - codex is not on PATH, so the codex-context-handoff plugin was skipped'
-        return
+        return $false
     }
     $codex = $codexCandidates | Where-Object { ([string]$_.Source) -match '\.(exe|cmd|bat)$' } | Select-Object -First 1
     if ($null -eq $codex) {
@@ -162,24 +162,44 @@ function Install-ContextHandoff {
     if (Test-Path -LiteralPath $pluginRoot -PathType Container) {
         Write-Host '  - codex-context-handoff is already installed'
         try { Disable-HandoffPopups } catch { Write-Warning "Could not update codex-handoff.json: $($_.Exception.Message)" }
-        return
+        return $true
     }
     Write-Host 'Installing the codex-context-handoff plugin (pre-compaction handoff notes)'
+    # `codex plugin ...` shells out to git, and git writes progress and failures
+    # to stderr. With $ErrorActionPreference = 'Stop' a native stderr line is
+    # promoted to a terminating error, so `2>&1` alone aborts the block before
+    # $LASTEXITCODE is ever read: the exit-code branch below becomes dead code
+    # and the real git message is swallowed. Dropping the preference to
+    # 'Continue' for the duration keeps native errors as data instead.
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        & $codexPath plugin marketplace add $MarketplaceSource 2>&1 | Out-Null
+        $marketplaceOutput = ("" + (& $codexPath plugin marketplace add $MarketplaceSource 2>&1 | Out-String)).Trim()
+        if ((Get-ChildExitCode) -ne 0) {
+            Write-Warning "Could not add the $MarketplaceSource marketplace. The config patch is still applied."
+            @($marketplaceOutput -split "`r?`n" | Where-Object { $_.Trim() }) |
+                Select-Object -Last 3 |
+                ForEach-Object { Write-Host "      $_" }
+            return $false
+        }
         $installOutput = ("" + (& $codexPath plugin add $PluginId 2>&1 | Out-String)).Trim()
         if ((Get-ChildExitCode) -ne 0) {
             Write-Warning "Could not install $PluginId. The config patch is still applied."
             @($installOutput -split "`r?`n" | Where-Object { $_.Trim() }) |
                 Select-Object -Last 3 |
                 ForEach-Object { Write-Host "      $_" }
-            return
+            return $false
         }
         Write-Host '  - plugin installed'
         Disable-HandoffPopups
+        return $true
     }
     catch {
         Write-Warning "Plugin setup failed: $($_.Exception.Message). The config patch is still applied."
+        return $false
+    }
+    finally {
+        $ErrorActionPreference = $savedPreference
     }
 }
 
@@ -217,8 +237,9 @@ if ($status -ne 0) {
     exit $status
 }
 
+$pluginInstalled = $false
 if ($mode -eq 'apply' -and -not $DryRun -and -not $SkipPlugin) {
-    Install-ContextHandoff
+    $pluginInstalled = [bool](Install-ContextHandoff)
 }
 
 Write-Host ''
@@ -231,7 +252,15 @@ elseif ($DryRun) {
 else {
     Write-Host 'Next steps:'
     Write-Host '  1. Restart Codex so it reloads config.toml.'
-    Write-Host '  2. In the Codex TUI run  /hooks  once and trust the codex-context-handoff hooks.'
-    Write-Host '  3. To undo, run the same installer again with -Revert.'
+    if ($pluginInstalled) {
+        Write-Host '  2. In the Codex TUI run  /hooks  once and trust the codex-context-handoff hooks.'
+        Write-Host '  3. To undo, run the same installer again with -Revert.'
+    }
+    else {
+        Write-Host '  2. To undo, run the same installer again with -Revert.'
+        Write-Host '     The optional codex-context-handoff plugin is NOT installed, so no'
+        Write-Host '     handoff note is written before compaction. Compaction itself works.'
+        Write-Host '     Re-run this installer once git can reach GitHub to add the plugin.'
+    }
 }
 exit 0
