@@ -180,6 +180,34 @@ test('a terminal stuck in stopping can still be abandoned so its window slot is 
   await service.stop();
 });
 
+test('concurrent end requests share one signal sequence', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'agent-concurrent-stop-'));
+  let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  const signals: string[] = [];
+  const pty = {
+    pid: 43_214,
+    write: () => undefined,
+    resize: () => undefined,
+    kill: (signal?: string) => { signals.push(signal ?? 'default'); },
+    onData: () => ({ dispose: () => undefined }),
+    onExit: (listener: typeof exitListener) => { exitListener = listener; return { dispose: () => undefined }; },
+  };
+  const backend: AgentPtyBackend = { native: true, spawn: () => pty };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', defaultCwd: cwd });
+  t.after(async () => {
+    exitListener?.({ exitCode: 0, signal: 9 });
+    await service.stop();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+
+  // Two requests at once, as from a double click or two clients.
+  const results = await Promise.allSettled([service.terminate(session.id), service.terminate(session.id)]);
+  assert.deepEqual(results.map((result) => result.status), ['rejected', 'rejected']);
+  // The process never confirmed exit, so both time out, but only one signal sequence runs.
+  assert.deepEqual(signals, ['SIGHUP', 'SIGKILL']);
+});
+
 test('a failed first signal still schedules the hard-kill fallback', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'agent-kill-fallback-timer-'));
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
