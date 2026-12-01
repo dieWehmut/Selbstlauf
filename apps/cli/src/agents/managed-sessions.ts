@@ -18,6 +18,8 @@ interface ManagedSession {
   listeners: Set<() => void>;
   exit: Promise<void>;
   detach: () => void;
+  /** Shared by concurrent end requests so only one signal sequence runs. */
+  stopping: Promise<AgentSessionView> | null;
 }
 
 export interface ManagedAgentOptions {
@@ -112,6 +114,7 @@ export class ManagedAgentSessions {
         pty, output: '', baseOffset: 0, offset: 0, listeners: new Set(),
         exit: new Promise<void>((done) => { finish = done; }),
         detach: () => undefined,
+        stopping: null,
       };
       this.sessions.set(session.view.id, session);
       const dataListener = pty.onData((data) => {
@@ -174,11 +177,19 @@ export class ManagedAgentSessions {
 
   interrupt(id: string): void { this.input(id, '\x03'); }
 
-  async terminate(id: string): Promise<AgentSessionView> {
+  terminate(id: string): Promise<AgentSessionView> {
     const session = this.get(id);
-    if (session.view.status === 'exited') return this.copyView(session);
-    const starting = session.view.status === 'running';
-    if (starting) {
+    if (session.view.status === 'exited') return Promise.resolve(this.copyView(session));
+    // A second end request (double click, two clients) joins the one in flight
+    // instead of sending a duplicate signal sequence and waiting again.
+    if (session.stopping !== null) return session.stopping;
+    const firstSignal = session.view.status === 'running';
+    session.stopping = this.beginStop(session, firstSignal).finally(() => { session.stopping = null; });
+    return session.stopping;
+  }
+
+  private async beginStop(session: ManagedSession, firstSignal: boolean): Promise<AgentSessionView> {
+    if (firstSignal) {
       session.view = { ...session.view, status: 'stopping' };
       this.options.onSessionsChanged?.();
       for (const listener of session.listeners) listener();
@@ -190,12 +201,11 @@ export class ManagedAgentSessions {
         try { this.kill(session, 'SIGKILL'); } catch { /* Exit may be in flight. */ }
       }
     }, 1000);
-    if (starting) {
+    if (firstSignal) {
       try {
         this.kill(session);
       } catch (error) {
-        // Surface the real cause and keep the session retryable: the scheduled hard
-        // kill still runs, and a later terminate re-sends the signal.
+        // The scheduled hard kill still runs; keep the session retryable and report why.
         throw new AgentSessionError(500, `无法结束进程：${errorMessage(error)}`);
       }
     }
