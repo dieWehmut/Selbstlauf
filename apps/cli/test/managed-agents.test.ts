@@ -95,6 +95,25 @@ test('validates launch, input, dimensions and ownership before affecting any pro
   await assert.rejects(service.launch({ tool: 'shell' }), { status: 503 });
 });
 
+test('stop finishes even when a terminal never confirms exit', async () => {
+  let exited: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  const backend: AgentPtyBackend = {
+    spawn: () => ({
+      pid: 4_000_001, write: () => undefined, resize: () => undefined, kill: () => undefined,
+      onData: () => ({ dispose: () => undefined }),
+      onExit: (listener: typeof exited) => { exited = listener; return { dispose: () => undefined }; },
+    }),
+  };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', defaultCwd: process.cwd() });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+  const startedAt = Date.now();
+  await service.stop();
+  assert.ok(Date.now() - startedAt < 10_000, 'stop must not hang on an unconfirmed exit');
+  // The session stays recorded as stopping rather than being silently lost.
+  assert.equal(service.output(session.id).session.status, 'stopping');
+  exited?.({ exitCode: 0 });
+});
+
 test('falls back to the direct PTY kill when process-group signaling is denied', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'agent-kill-fallback-'));
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;

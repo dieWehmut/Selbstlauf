@@ -106,6 +106,36 @@ test('a rejected WebSocket upgrade cannot keep shutdown waiting on a half-open c
   }
 });
 
+test('shutdown closes the service and removes the PID record when a terminal ignores termination', { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'watchdog-shutdown-stalled-pty-'));
+  const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
+  // A PTY whose process never reports exit, even after kill signals.
+  const backend = {
+    spawn: () => ({
+      pid: 4_000_000, write: () => undefined, resize: () => undefined, kill: () => undefined,
+      onData: () => ({ dispose: () => undefined }),
+      onExit: () => ({ dispose: () => undefined }),
+    }),
+  };
+  const service = await startWatchdogProcess({ stateDirectory, port: 0, ptyBackend: backend }, emptySessions);
+  try {
+    const origin = service.server.url();
+    const launched = await fetch(`${origin}/api/agents`, {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ tool: 'custom', command: process.execPath }),
+    });
+    assert.equal(launched.status, 201);
+    const startedAt = Date.now();
+    await service.stop();
+    assert.ok(Date.now() - startedAt < 25_000, 'shutdown must be bounded');
+    assert.equal(await pathExists(service.pidFile), false);
+    await assert.rejects(fetch(`${origin}/api/health`));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('process composition starts and stops the authenticated remote facade when requested', async () => {
   const root = await mkdtemp(join(tmpdir(), 'watchdog-index-remote-'));
   const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
