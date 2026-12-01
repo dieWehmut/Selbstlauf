@@ -48,7 +48,7 @@ describe('agent window list updates', () => {
     render(<Windows api={f.api} />);
     await screen.findByRole('tab', { name: 'first' });
 
-    fireEvent.click(screen.getByRole('button', { name: '结束进程' }));
+    fireEvent.click(screen.getByRole('button', { name: '再次结束' }));
 
     await waitFor(() => expect(f.api.terminate).toHaveBeenCalledWith('first'));
     expect(await screen.findByRole('button', { name: '关闭窗口' })).toBeEnabled();
@@ -70,7 +70,7 @@ describe('agent window list updates', () => {
     fireEvent.click(screen.getByRole('button', { name: '结束进程' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('进程还未确认退出，请稍后重试结束。');
     expect(screen.getByText(/正在退出/u)).toBeVisible();
-    const retry = screen.getByRole('button', { name: '结束进程' });
+    const retry = screen.getByRole('button', { name: '再次结束' });
     expect(retry).toBeEnabled();
 
     fireEvent.click(retry);
@@ -83,6 +83,20 @@ describe('agent window list updates', () => {
     expect(await screen.findByRole('button', { name: '关闭窗口' })).toBeEnabled();
     expect(screen.getByRole('tab', { name: 'first' })).toBeInTheDocument();
     expect(f.api.remove).not.toHaveBeenCalled();
+  });
+
+  it('offers closing a window that is stuck in stopping', async () => {
+    const f = fixture([session('stuck', 'stopping')]);
+    render(<Windows api={f.api} />);
+    await screen.findByRole('tab', { name: 'stuck' });
+
+    // Retrying termination stays available, and the stuck window can also be abandoned.
+    expect(screen.getByRole('button', { name: '再次结束' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '关闭窗口' }));
+
+    await waitFor(() => expect(f.api.remove).toHaveBeenCalledWith('stuck'));
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'stuck' })).not.toBeInTheDocument());
+    expect(screen.getByText('还没有智能体窗口')).toBeVisible();
   });
 
   it('keeps an accepted removal when the follow-up list fails', async () => {

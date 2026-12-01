@@ -332,6 +332,7 @@ export const componentMessages: Translations = {
   '独立窗口': { zhTW: '獨立視窗', en: 'Separate window', ja: '独立ウィンドウ' },
   '关闭窗口': { zhTW: '關閉視窗', en: 'Close window', ja: 'ウィンドウを閉じる' },
   '结束进程': { zhTW: '結束程序', en: 'End process', ja: 'プロセスを終了' },
+  '再次结束': { zhTW: '再次結束', en: 'End again', ja: 'もう一度終了' },
   '工作目录': { zhTW: '工作目錄', en: 'Working directory', ja: '作業ディレクトリ' },
   '启动命令': { zhTW: '啟動命令', en: 'Launch command', ja: '起動コマンド' },
   '终端已连接': { zhTW: '終端機已連線', en: 'Terminal connected', ja: '端末に接続しました' },

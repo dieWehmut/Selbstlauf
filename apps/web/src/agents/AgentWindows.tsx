@@ -148,10 +148,13 @@ export function AgentWindows(props: {
             <div className="agent-window__actions">
               {props.onOpenWindow && <button className="button button--ghost" type="button" onClick={() => props.onOpenWindow?.(session)}><SquareArrowOutUpRight size={15} />{t("独立窗口")}</button>}
               <button className="button button--secondary" type="button" disabled={busy.has(session.id)}
-                onClick={() => void action(session, session.status === 'exited')}>
-                {busy.has(session.id) ? <RefreshCw size={15} className="spin" /> : session.status === 'exited' ? <X size={15} /> : <Square size={15} />}
-                {session.status === 'exited' ? t("关闭窗口") : t("结束进程")}
+                onClick={() => void action(session, session.status !== 'running')}>
+                {busy.has(session.id) ? <RefreshCw size={15} className="spin" /> : session.status === 'running' ? <Square size={15} /> : <X size={15} />}
+                {session.status === 'running' ? t("结束进程") : t("关闭窗口")}
               </button>
+              {/* A terminal stuck in stopping never confirms exit; let the user retry ending it. */}
+              {session.status === 'stopping' && <button className="button button--ghost" type="button" disabled={busy.has(session.id)}
+                onClick={() => void action(session, false)}>{t("再次结束")}</button>}
             </div>
           </header>
           <dl className="agent-window__metadata"><div><dt>{t("工作目录")}</dt><dd>{session.cwd}</dd></div><div><dt>{t("启动命令")}</dt><dd>{session.command}{session.args.length > 0 ? ` ${session.args.join(' ')}` : ''}</dd></div></dl>
