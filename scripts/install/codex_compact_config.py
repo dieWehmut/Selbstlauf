@@ -246,6 +246,85 @@ def parse_integer(value):
     return None
 
 
+def split_inline_members(text):
+    """Return spans of top-level comma-separated entries in an inline table body."""
+    spans = []
+    start = 0
+    mode = None
+    depth = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if mode == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                mode = None
+        elif mode == "'":
+            if char == "'":
+                mode = None
+        elif char in "\"'":
+            mode = char
+        elif char in "[{(":
+            depth += 1
+        elif char in "]})":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            spans.append((start, index))
+            start = index + 1
+        index += 1
+    spans.append((start, len(text)))
+    return spans
+
+
+def inline_member(line, key):
+    """Locate `key = value` inside an inline table on one assignment line.
+
+    Returns (value start, value end, raw value, opening brace, closing brace) or None.
+    The span excludes surrounding whitespace so a caller can replace only the value.
+    """
+    payload, _comment = split_comment(line)
+    if "=" not in payload:
+        return None
+    equals = payload.find("=")
+    right = payload[equals + 1:]
+    leading = len(right) - len(right.lstrip())
+    opening = equals + 1 + leading
+    if opening >= len(payload) or payload[opening] != "{":
+        return None
+    trimmed = payload.rstrip()
+    if not trimmed.endswith("}"):
+        return None
+    closing = len(trimmed) - 1
+    inner = payload[opening + 1:closing]
+    for start, end in split_inline_members(inner):
+        fragment = inner[start:end]
+        parsed = parse_assignment(fragment)
+        if parsed is None or parsed[0] != key:
+            continue
+        fragment_equals = fragment.find("=")
+        raw_start = fragment_equals + 1
+        while raw_start < len(fragment) and fragment[raw_start] in " \t":
+            raw_start += 1
+        raw_end = len(fragment.rstrip())
+        absolute_start = opening + 1 + start + raw_start
+        absolute_end = opening + 1 + start + raw_end
+        return absolute_start, absolute_end, inner[start + raw_start:start + raw_end], opening, closing
+    return None
+
+
+def inline_capability_value(doc, provider, key):
+    scope = doc.block(("model_providers", provider))
+    if scope is None:
+        return None
+    index = doc.find_key(scope, "capabilities")
+    if index is None:
+        return None
+    member = inline_member(doc.lines[index], key)
+    return None if member is None else member[2]
+
+
 def with_comment(previous, assignment):
     """Reuse a trailing comment, padded to its original column when it still fits."""
     payload, comment = split_comment(previous)
@@ -431,6 +510,29 @@ def apply_capability(doc, provider):
         "appliedLine": applied_line,
     }
 
+    provider_scope = doc.block(provider_keys)
+    if provider_scope is not None:
+        inline_index = doc.find_key(provider_scope, "capabilities")
+        if inline_index is not None:
+            previous = doc.lines[inline_index]
+            member = inline_member(previous, CAPABILITY_KEY)
+            if member is None:
+                raise ConfigError(
+                    "model_providers.%s.capabilities is not an inline table, so it cannot be patched safely"
+                    % provider
+                )
+            start, end, raw, opening, closing = member
+            if unquote(raw) == CAPABILITY_VALUE:
+                return None, "already set in an inline capabilities table"
+            replacement = previous[:start] + '"%s"' % CAPABILITY_VALUE + previous[end:]
+            doc.lines[inline_index] = replacement
+            return {
+                "kind": "capability-inline",
+                "providerHeader": format_header(provider_keys),
+                "previousLine": previous,
+                "appliedLine": replacement,
+            }, "rewrote %s inside the provider's inline capabilities table" % CAPABILITY_KEY
+
     scope = doc.block(capability_keys)
     if scope is not None:
         index = doc.find_key(scope, CAPABILITY_KEY)
@@ -601,6 +703,15 @@ def undo_edits(doc, state):
             if scope is None:
                 notes.append("table %s is already gone, skipped" % edit.get("header"))
                 continue
+        elif kind == "capability-inline":
+            match = TABLE_HEADER.match(str(edit.get("providerHeader", "")))
+            if not match:
+                notes.append("ignored a malformed inline capability header in the state file")
+                continue
+            scope = doc.block(parse_dotted_key(match.group(1)))
+            if scope is None:
+                notes.append("provider %s is already gone, skipped" % edit.get("providerHeader"))
+                continue
         else:
             continue
         index = locate_line(doc, scope, applied)
@@ -675,6 +786,10 @@ def cmd_inspect(args):
             index = doc.find_key(scope, CAPABILITY_KEY)
             if index is not None:
                 capability = unquote(parse_assignment(doc.lines[index])[1]) or "(unparsed)"
+        if capability == "(not set)":
+            raw = inline_capability_value(doc, provider, CAPABILITY_KEY)
+            if raw is not None:
+                capability = unquote(raw) or "(unparsed)"
     print("compact:  remote_compaction = %s" % capability)
 
     if documented:

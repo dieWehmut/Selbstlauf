@@ -145,6 +145,39 @@ class ApplyTests(PatcherTestCase):
             self.text(),
         )
 
+    def test_an_existing_inline_capability_needs_no_second_table(self):
+        self.write_config(
+            'model_provider = "OpenAI"\n'
+            "\n[model_providers.OpenAI]\n"
+            'name = "OpenAI"\n'
+            'capabilities = { remote_compaction = "unsupported" }\n'
+        )
+        before = self.config.read_bytes()
+        result = self.apply()
+        self.assert_ok(result)
+        self.assertIn("already set", result.stdout)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertNotIn("[model_providers.OpenAI.capabilities]", self.text())
+        inspected = self.inspect()
+        self.assert_ok(inspected)
+        self.assertIn("remote_compaction = unsupported", inspected.stdout)
+
+    def test_inline_capability_is_rewritten_in_place_and_reverted_exactly(self):
+        self.write_config(
+            'model_provider = "GW"\n'
+            "\n[model_providers.GW]\n"
+            'capabilities = { other = "keep", remote_compaction = "v2" }  # gateway default\n'
+        )
+        before = self.config.read_bytes()
+        self.assert_ok(self.apply())
+        self.assertIn(
+            'capabilities = { other = "keep", remote_compaction = "unsupported" }  # gateway default',
+            self.text(),
+        )
+        self.assertNotIn("[model_providers.GW.capabilities]", self.text())
+        self.assert_ok(self.revert())
+        self.assertEqual(self.config.read_bytes(), before)
+
     def test_creates_the_capabilities_table_when_the_provider_table_exists(self):
         self.write_config(
             'model_provider = "GW"\n\n[model_providers.GW]\nbase_url = "https://gw.example/v1"\n'
