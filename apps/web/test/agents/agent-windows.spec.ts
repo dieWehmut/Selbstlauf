@@ -155,18 +155,14 @@ test('ends a window that is still stopping when the page reloads', async ({ page
   try {
     await expect(page.getByRole('tabpanel').getByText('终端已连接', { exact: true })).toBeVisible();
     // A window observed after an interrupted termination reports stopping, not exited.
-    // Only the list fetch the page issues while reloading is rewritten; API reads made
-    // through page.request share this route and must fall through untouched.
+    // Fetch the real list once, rewrite just this session, then unroute so the stub
+    // cannot intercept the later reload or API reads.
+    const realList = await (await page.request.get('/api/agents')).json() as { sessions: AgentSession[] };
     await page.route('**/api/agents', async (route) => {
       const request = route.request();
-      if (request.method() !== 'GET' || request.resourceType() !== 'fetch' || request.url().includes('/api/agents/')) {
-        await route.fallback();
-        return;
-      }
-      const response = await route.fetch();
-      const body = await response.json() as { sessions: AgentSession[] };
-      const sessions = body.sessions.map((entry) => entry.id === session.id ? { ...entry, status: 'stopping' as const } : entry);
-      await route.fulfill({ status: response.status(), headers: response.headers(), body: JSON.stringify({ ...body, sessions }) });
+      if (request.method() !== 'GET' || request.url().includes('/api/agents/')) { await route.fallback(); return; }
+      const sessions = realList.sessions.map((entry) => entry.id === session.id ? { ...entry, status: 'stopping' as const } : entry);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...realList, sessions }) });
     });
     await page.reload();
     await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveAttribute('aria-selected', 'true');
