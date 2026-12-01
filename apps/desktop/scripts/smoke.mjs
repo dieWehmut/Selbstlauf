@@ -2,6 +2,7 @@
 // Launch the desktop app headlessly, wait for its bundled service, and assert the
 // console shell rendered. Exits non-zero when the app cannot serve its own UI.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,15 +14,40 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PROBE_TIMEOUT_MS = 90_000;
 const POLL_INTERVAL_MS = 500;
 
-async function stopProcessTree(pid) {
+async function stopProcessTree(child) {
+  const pid = child.pid;
   if (typeof pid !== 'number') return;
+
   // Electron leaves helper processes behind after the main process stops, so the
-  // whole tree is terminated before the smoke script reports its result.
-  await new Promise((resolve) => {
-    const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-    killer.on('close', resolve);
-    killer.on('error', () => resolve());
-  });
+  // whole tree is terminated before the smoke script reports its result. On
+  // POSIX, detached puts Electron in its own process group and the negative PID
+  // reaches the service and renderer helpers through that group.
+  if (process.platform === 'win32') {
+    await new Promise((resolve) => {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+      killer.on('close', resolve);
+      killer.on('error', () => resolve());
+    });
+    return;
+  }
+
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch (error) {
+    if (error?.code !== 'ESRCH') throw error;
+    return;
+  }
+
+  const exited = await Promise.race([
+    once(child, 'exit').then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 3_000)),
+  ]);
+  if (exited) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    if (error?.code !== 'ESRCH') throw error;
+  }
 }
 
 async function waitForService(baseUrl) {
@@ -46,6 +72,7 @@ async function main() {
   const child = spawn(electronBinary, ['.'], {
     cwd: appRoot,
     env: { ...process.env, LOCALAPPDATA: stateRoot },
+    detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -74,8 +101,10 @@ async function main() {
     process.stderr.write(stdout.slice(-500) + stderr.slice(-500));
     process.exitCode = 1;
   } finally {
-    child.kill();
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await stopProcessTree(child).catch((error) => {
+      process.stderr.write(`desktop smoke cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      child.kill();
+    });
     await rm(stateRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
