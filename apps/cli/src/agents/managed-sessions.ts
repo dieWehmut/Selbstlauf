@@ -17,6 +17,7 @@ interface ManagedSession {
   offset: number;
   listeners: Set<() => void>;
   exit: Promise<void>;
+  detach: () => void;
 }
 
 export interface ManagedAgentOptions {
@@ -110,6 +111,7 @@ export class ManagedAgentSessions {
         },
         pty, output: '', baseOffset: 0, offset: 0, listeners: new Set(),
         exit: new Promise<void>((done) => { finish = done; }),
+        detach: () => undefined,
       };
       this.sessions.set(session.view.id, session);
       const dataListener = pty.onData((data) => {
@@ -124,6 +126,7 @@ export class ManagedAgentSessions {
         }
         for (const listener of session.listeners) listener();
       });
+      session.detach = () => { dataListener.dispose(); exitListener.dispose(); };
       const exitListener = pty.onExit((event) => {
         session.view = { ...session.view, status: 'exited', endedAtMs: Date.now(), exitCode: event.exitCode, signal: event.signal ?? null };
         for (const listener of session.listeners) listener();
@@ -202,8 +205,12 @@ export class ManagedAgentSessions {
 
   remove(id: string): void {
     const session = this.get(id);
-    if (session.view.status !== 'exited') throw new AgentSessionError(409, '请先结束进程，再关闭这个窗口。');
+    // An exited window is closed normally. A window stuck in stopping is abandoned:
+    // its process never confirmed exit, so it would otherwise hold its slot forever
+    // and block every new launch once the session limit is reached.
+    if (session.view.status === 'running') throw new AgentSessionError(409, '请先结束进程，再关闭这个窗口。');
     this.sessions.delete(id);
+    session.detach();
     this.options.onSessionsChanged?.();
   }
 

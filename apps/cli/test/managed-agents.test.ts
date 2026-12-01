@@ -154,6 +154,47 @@ test('a failed termination signal is reported and can be retried', async (t) => 
   assert.equal(stopped.status, 'exited');
 });
 
+test('a terminal stuck in stopping can still be abandoned so its window slot is freed', async () => {
+  const backend: AgentPtyBackend = {
+    native: true,
+    spawn: () => ({
+      pid: 4_000_020, write: () => undefined, resize: () => undefined, kill: () => undefined,
+      onData: () => ({ dispose: () => undefined }),
+      onExit: () => ({ dispose: () => undefined }),
+    }),
+  };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', maxSessions: 1, defaultCwd: process.cwd() });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+  await assert.rejects(service.terminate(session.id), { status: 409 });
+  assert.equal(service.output(session.id).session.status, 'stopping');
+
+  // The window still occupies the only slot, so a fresh launch is blocked.
+  await assert.rejects(service.launch({ tool: 'custom', command: process.execPath }), { status: 409 });
+
+  // Abandoning a stopping window must be allowed, free the slot and drop the record.
+  service.remove(session.id);
+  assert.equal(service.list().length, 0);
+  assert.throws(() => service.output(session.id), { status: 404 });
+  const replacement = await service.launch({ tool: 'custom', command: process.execPath });
+  assert.equal(replacement.status, 'running');
+  await service.stop();
+});
+
+test('removing a running terminal is still refused', async () => {
+  const backend: AgentPtyBackend = {
+    native: true,
+    spawn: () => ({
+      pid: 4_000_021, write: () => undefined, resize: () => undefined, kill: () => undefined,
+      onData: () => ({ dispose: () => undefined }),
+      onExit: () => ({ dispose: () => undefined }),
+    }),
+  };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', defaultCwd: process.cwd() });
+  const session = await service.launch({ tool: 'custom', command: process.execPath });
+  assert.throws(() => service.remove(session.id), { status: 409, message: '请先结束进程，再关闭这个窗口。' });
+  await service.stop();
+});
+
 test('falls back to the direct PTY kill when process-group signaling is denied', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'agent-kill-fallback-'));
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
