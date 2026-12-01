@@ -159,9 +159,8 @@ test('ends a window that is still stopping when the page reloads', async ({ page
       if (route.request().method() !== 'GET') { await route.continue(); return; }
       const response = await route.fetch();
       const body = await response.json() as { sessions: AgentSession[] };
-      await route.fulfill({ response, json: {
-        ...body, sessions: body.sessions.map((entry) => entry.id === session.id ? { ...entry, status: 'stopping' as const } : entry),
-      } });
+      const sessions = body.sessions.map((entry) => entry.id === session.id ? { ...entry, status: 'stopping' as const } : entry);
+      await route.fulfill({ status: response.status(), headers: response.headers(), body: JSON.stringify({ ...body, sessions }) });
     });
     await page.reload();
     await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveAttribute('aria-selected', 'true');
