@@ -25,8 +25,16 @@ const liveSpecs = /(service-outage|no-service|extreme-content|scale|monitor-tool
 const liveEnv = { ...process.env };
 delete liveEnv.VITE_STATIC_DEMO;
 
+// This suite is visual and spawns two Vite servers plus Chromium contexts. On a
+// high-core, low-memory WSL host even two workers starved animation-heavy pages
+// while other local verification ran, producing 30-second timeouts. Keep the
+// default within a predictable memory budget; callers can opt into more workers.
+const configuredWorkers = Number(process.env.PLAYWRIGHT_WORKERS ?? 1);
+const workers = Number.isSafeInteger(configuredWorkers) && configuredWorkers > 0 ? configuredWorkers : 1;
+
 export default defineConfig({
   testDir: './test/browser',
+  workers,
   outputDir: './test-results',
   reporter: [
     ['list'],
