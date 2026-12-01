@@ -426,7 +426,7 @@ onUnmounted(() => {
         <section class="panel action-grid">
           <button class="tonal-button" type="button" :disabled="busy || !controlsAvailable || selectedAgent.status !== 'running'" @click="remote.interruptAgent()"><AppIcon name="stop" />中断</button>
           <button class="tonal-button" type="button" :disabled="busy || !controlsAvailable || selectedAgent.status === 'exited'" @click="remote.terminateAgent()"><AppIcon name="close" />结束</button>
-          <button class="tonal-button" type="button" :disabled="busy || !controlsAvailable || selectedAgent.status !== 'exited'" @click="removeSelectedAgent"><AppIcon name="trash" />删除</button>
+          <button class="tonal-button" type="button" :disabled="busy || !controlsAvailable || selectedAgent.status === 'running'" @click="removeSelectedAgent"><AppIcon name="trash" />删除</button>
         </section>
       </template>
 
