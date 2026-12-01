@@ -4,6 +4,8 @@ Audited against the live [AgentRouter documentation](https://agentrouter.org/doc
 
 The shared source of truth is `apps/cli/src/agents/registry.ts`. `/api/agents/catalog` exposes every product, including unavailable local tools; the local-environment report lists only CLIs. `installUrl` and `docsUrl` belong to the publisher, while `guideUrls` point to AgentRouter. Missing commands are never silently replaced with another tool. Desktop and extension entries currently open their installation/integration guides; the PTY API rejects them even when a caller supplies a command override.
 
+For the complete per-entry install, platform, kind, and monitoring matrix, see [agent-install-matrix.md](agent-install-matrix.md).
+
 | Product / registry ID | AgentRouter guides | Official installation and runtime |
 | --- | --- | --- |
 | Claude Code / `claude` | [CLI](https://agentrouter.org/docs/claude-code.html), [VS Code](https://agentrouter.org/docs/claude-code-vscode.html) | [Setup](https://code.claude.com/docs/en/setup); npm `@anthropic-ai/claude-code`, executable `claude`. VS Code publisher extension is `anthropic.claude-code`. |
