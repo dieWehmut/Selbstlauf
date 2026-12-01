@@ -1606,6 +1606,35 @@ function Test-CompactEntryRunsUnderRestrictedPolicy {
     }
 }
 
+function Test-CompactPluginFailureIsReported {
+    # `codex plugin ...` shells out to git, and git reports failures on stderr. A
+    # native stderr line under $ErrorActionPreference = 'Stop' is promoted to a
+    # terminating error, which used to abort the block before $LASTEXITCODE was
+    # read: the exit-code branch was dead code, the real git message was lost, and
+    # the summary still told the user to run /hooks for a plugin that never
+    # installed. Both halves of that are asserted here, statically, because the
+    # behaviour depends on a network round trip to GitHub.
+    $source = [System.IO.File]::ReadAllText((Join-Path $script:RepositoryRoot 'scripts\install\windows\install-codex-compact-windows.ps1'))
+
+    Assert-True ($source.Contains('$savedPreference = $ErrorActionPreference')) 'The plugin setup does not relax $ErrorActionPreference around the native calls.'
+    Assert-True ($source.Contains('$ErrorActionPreference = ''Continue''')) 'The plugin setup does not switch to Continue, so native stderr would still terminate the block.'
+    Assert-True ($source.Contains('finally {')) 'The plugin setup does not restore $ErrorActionPreference in a finally block.'
+    Assert-True (-not ($source -match 'plugin marketplace add \$MarketplaceSource 2>&1 \| Out-Null')) 'The marketplace add still discards its output, so a failure cannot be reported.'
+
+    # the marketplace add must now be checked instead of discarded
+    $marketplaceAt = $source.IndexOf('plugin marketplace add $MarketplaceSource')
+    Assert-True ($marketplaceAt -ge 0) 'The marketplace add call disappeared.'
+    $afterMarketplace = $source.Substring($marketplaceAt, [Math]::Min(400, $source.Length - $marketplaceAt))
+    Assert-True ($afterMarketplace.Contains('Get-ChildExitCode')) 'The marketplace add exit code is never checked.'
+
+    # the summary must not promise /hooks unless the plugin really installed
+    Assert-True ($source.Contains('$pluginInstalled = [bool](Install-ContextHandoff)')) 'The caller does not record whether the plugin installed.'
+    $hooksAt = $source.IndexOf('run  /hooks  once')
+    Assert-True ($hooksAt -ge 0) 'The /hooks advice disappeared from the summary.'
+    $guard = $source.Substring(0, $hooksAt)
+    Assert-True ($guard.LastIndexOf('if ($pluginInstalled)') -ge 0) 'The /hooks advice is not guarded by $pluginInstalled.'
+}
+
 if (Test-Path -LiteralPath $script:CorePath -PathType Leaf) {
     . $script:CorePath
 }
@@ -1647,6 +1676,7 @@ Invoke-Test 'remote preflight rejects conflicting permission formats' { Test-Rem
 Invoke-Test 'tests isolate real npm and user PATH' { Test-DependencyIsolation }
 Invoke-Test 'compact entry point avoids the execution policy' { Test-CompactEntryAvoidsExecutionPolicy }
 Invoke-Test 'compact entry point runs under Restricted policy' { Test-CompactEntryRunsUnderRestrictedPolicy }
+Invoke-Test 'compact plugin failure is reported honestly' { Test-CompactPluginFailureIsReported }
 
 Assert-Equal $script:RealUserPathBefore ([Environment]::GetEnvironmentVariable('Path', 'User')) 'The suite changed the real user PATH.'
 
