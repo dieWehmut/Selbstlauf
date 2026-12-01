@@ -232,10 +232,10 @@ if [ "$MODE" = apply ] && [ "$DRY_RUN" = 0 ] && [ "$SKIP_PLUGIN" = 0 ]; then
 fi
 
 echo ""
-if [ "$MODE" = revert ]; then
-  echo "Reverted. Restart Codex so it reloads config.toml."
-elif [ "$DRY_RUN" = 1 ]; then
+if [ "$DRY_RUN" = 1 ]; then
   echo "Dry run only: config.toml was not modified."
+elif [ "$MODE" = revert ]; then
+  echo "Reverted. Restart Codex so it reloads config.toml."
 else
   echo "Next steps:"
   echo "  1. Restart Codex so it reloads config.toml."
