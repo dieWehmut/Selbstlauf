@@ -171,11 +171,12 @@ test('ends a window that is still stopping when the page reloads', async ({ page
     await page.reload();
     await expect(page.getByRole('tab', { name: '仍在退出的窗口', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText(/正在退出/u)).toBeVisible();
-    const end = page.getByRole('button', { name: '再次结束', exact: true });
-    await expect(end).toBeEnabled();
-
+    await expect(page.getByRole('button', { name: '再次结束', exact: true })).toBeEnabled();
+    // The stub only fakes the list response; the process is still running. Click while
+    // the faked state is shown, then stop the stub so the real exit can be observed.
+    const endAgain = page.getByRole('button', { name: '再次结束', exact: true });
+    await endAgain.click();
     await page.unroute('**/api/agents');
-    await end.click();
 
     await expect(page.getByRole('button', { name: '关闭窗口', exact: true })).toBeEnabled();
     const list = await (await page.request.get('/api/agents')).json() as { sessions: AgentSession[] };
