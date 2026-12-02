@@ -135,10 +135,10 @@ metadata are under `app/installed-readonly-final/installed-window-current.*`.
 
 Representative final captures:
 
-- [Installed user's unchanged window](../../tmp/settings-verification-20261022/app/installed-readonly-final/installed-window-current.png)
-- [Installed app Japanese settings at minimum width](../../tmp/settings-verification-20261022/app/locale-installed-final/ja-appearance-light-960.png)
-- [Installed app saved timeline after reload](../../tmp/settings-verification-20261022/app/locale-installed-final/preferences-timeline-restored-after-reload.png)
-- [Production WebUI General settings](../../tmp/settings-verification-20261022/languages/webui-zh-CN-light-1280-general-top.png)
+- Installed user's unchanged window: `tmp/settings-verification-20261022/app/installed-readonly-final/installed-window-current.png`
+- Installed app Japanese settings at minimum width: `tmp/settings-verification-20261022/app/locale-installed-final/ja-appearance-light-960.png`
+- Installed app saved timeline after reload: `tmp/settings-verification-20261022/app/locale-installed-final/preferences-timeline-restored-after-reload.png`
+- Production WebUI General settings: `tmp/settings-verification-20261022/languages/webui-zh-CN-light-1280-general-top.png`
 
 Screenshots, traces, isolated test state and installer binaries are local
 verification artifacts under ignored temporary directories. The committed
