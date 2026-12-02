@@ -76,7 +76,10 @@ try {
   const child = await opened;
   await expect(child.getByRole('tabpanel').getByText('终端已连接', { exact: true })).toBeVisible();
   const childComposer = child.getByLabel('发送到 Electron 真实终端 的内容');
+  await child.bringToFront();
+  await childComposer.click();
   await childComposer.fill('Electron 独立窗口输入');
+  await expect(childComposer).toBeFocused();
   await childComposer.press('Control+Enter');
   await expect.poll(output).toContain('REPLY Electron 独立窗口输入');
   await child.close();
