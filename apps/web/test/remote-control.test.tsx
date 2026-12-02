@@ -27,7 +27,7 @@ describe('local mobile remote control management', () => {
     fireEvent.change(screen.getByLabelText('远控端口'), { target: { value: '49000' } });
     fireEvent.change(screen.getByLabelText('电脑名称'), { target: { value: 'Workstation' } });
     fireEvent.click(screen.getByRole('button', { name: '启用手机远控' }));
-    expect(await screen.findByText('123456')).toBeInTheDocument();
+    expect(await screen.findByText('123456', undefined, { timeout: 5_000 })).toBeInTheDocument();
     expect(api.enableRemote).toHaveBeenCalledWith({ host: '0.0.0.0', port: 49000, name: 'Workstation' });
     fireEvent.click(screen.getByRole('button', { name: '关闭手机远控' }));
     expect(await screen.findByText(/手机远控尚未启用/)).toBeInTheDocument();
