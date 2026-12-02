@@ -64,6 +64,7 @@ WSL 工程可用 WSL 内的 Android Studio、Java 和 SDK 直接运行。Windows
 
 ```sh
 ANDROID_SERIAL=emulator-5554 node scripts/verify/mobile-android-live.mjs
+# The verifier clears app data before instrumentation so repeated runs start clean.
 ```
 
 `SELBSTLAUF_ADB` 可指定 adb 可执行文件，WSL 可使用 Windows SDK 的 `adb.exe`。旅程使用独立状态目录、模拟发现会话和真实主机 Shell PTY；结束后关闭网关、删除测试状态并移除端口反向映射，不更改现有桌面配置。

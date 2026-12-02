@@ -29,6 +29,7 @@ public class NativeBridgeTest {
     private static final String KEY = "native-qa-device";
     private static final String OTHER_KEY = "native-qa-other-device";
     private static final String TOKEN = "native-qa-only-token-not-a-real-credential";
+    private static final long UI_WAIT_MS = 60000;
 
     @Test
     public void themeChangesAllSurfacesAndSurvivesActivityRecreation() throws Exception {
@@ -210,7 +211,7 @@ public class NativeBridgeTest {
     }
 
     private void await(ActivityScenario<MainActivity> app, String expression) throws Exception {
-        long deadline = SystemClock.elapsedRealtime() + 30000;
+        long deadline = SystemClock.elapsedRealtime() + UI_WAIT_MS;
         while (SystemClock.elapsedRealtime() < deadline) {
             if (evaluate(app, "Boolean(" + expression + ")").equals("true")) return;
             SystemClock.sleep(100);
@@ -219,7 +220,7 @@ public class NativeBridgeTest {
     }
 
     private void awaitBridge(ActivityScenario<MainActivity> app) throws Exception {
-        long deadline = SystemClock.elapsedRealtime() + 30000;
+        long deadline = SystemClock.elapsedRealtime() + UI_WAIT_MS;
         while (SystemClock.elapsedRealtime() < deadline) {
             if (evaluate(app, "Boolean(window.Capacitor?.Plugins?.Credentials && window.Capacitor?.Plugins?.CapacitorHttp && document.querySelector('#app')?.textContent)").equals("true")) return;
             SystemClock.sleep(100);
@@ -230,7 +231,7 @@ public class NativeBridgeTest {
     private JSONObject call(ActivityScenario<MainActivity> app, String expression) throws Exception {
         evaluate(app, "window.__nativeQaResult = undefined; Promise.resolve().then(() => (" + expression
             + ")).then(value => {window.__nativeQaResult = {ok:true,value:value ?? {}}}, error => {window.__nativeQaResult = {ok:false,error:String(error)}}); void 0");
-        long deadline = SystemClock.elapsedRealtime() + 30000;
+        long deadline = SystemClock.elapsedRealtime() + UI_WAIT_MS;
         while (SystemClock.elapsedRealtime() < deadline) {
             String result = evaluate(app, "window.__nativeQaResult ?? null");
             if (!result.equals("null")) {

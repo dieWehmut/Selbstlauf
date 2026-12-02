@@ -59,6 +59,9 @@ try {
   for (const relative of ['debug/app-debug.apk', 'androidTest/debug/app-debug-androidTest.apk']) {
     await adb('install', '-r', await devicePath(path.join(root, 'apps/mobile/android/app/build/outputs/apk', relative)));
   }
+  // Instrumentation runs are repeatable: credentials, pairing and active-window state
+  // from a prior journey must not decide whether the next journey can connect.
+  await adb('shell', 'pm', 'clear', 'de.diewehmut.selbstlauf');
   const log = await adb('shell', 'am', 'instrument', '-w',
     '-e', 'class', 'de.diewehmut.selbstlauf.NativeBridgeTest',
     '-e', 'gateway', `http://127.0.0.1:${remotePort}`,
