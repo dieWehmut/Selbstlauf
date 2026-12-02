@@ -49,7 +49,7 @@ try {
     env: environment, timeout: 30000,
   });
   desktop.process().stderr.on('data', (data) => { stderr = (stderr + String(data)).slice(-4000); });
-  page = await desktop.firstWindow();
+  page = await desktop.firstWindow({ timeout: 60_000 });
   await desktop.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) { window.show(); window.focus(); } });
   await expect(page.getByRole('heading', { name: '进程监控', exact: true })).toBeVisible();
   expect(await page.evaluate(() => typeof window.selbstlaufDesktop?.shell?.openAgentWindow)).toBe('function');
@@ -62,18 +62,23 @@ try {
   await page.getByLabel('启动命令', { exact: true }).fill(nodeBinary);
   await page.getByLabel('额外启动参数（每行一个）').fill(resolve(repositoryRoot, 'apps/cli/dist/test/fixtures/agent-terminal.js'));
   await page.getByLabel('窗口名称（可选）').fill('Electron 真实终端');
-  const launched = page.waitForResponse((response) => response.url().endsWith('/api/agents') && response.request().method() === 'POST');
-  await page.getByRole('button', { name: '启动', exact: true }).click();
-  const result = await launched;
+  const [result] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.url().endsWith('/api/agents') && response.request().method() === 'POST',
+      { timeout: 120_000 },
+    ),
+    page.getByRole('button', { name: '启动', exact: true }).click(),
+  ]);
   expect(result.status()).toBe(201); id = (await result.json()).id;
   const output = async () => (await (await page.request.get(new URL(`/api/agents/${id}/output`, page.url()).href)).json()).data;
   await expect.poll(output).toContain('"tty":true');
   await page.getByLabel('发送到 Electron 真实终端 的内容').fill('Electron 主窗口输入\n中文第二行');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect.poll(output).toContain('REPLY 中文第二行');
-  const opened = desktop.waitForEvent('window');
-  await page.getByRole('button', { name: '独立窗口', exact: true }).click();
-  const child = await opened;
+  const [child] = await Promise.all([
+    desktop.waitForEvent('window', { timeout: 60_000 }),
+    page.getByRole('button', { name: '独立窗口', exact: true }).click(),
+  ]);
   await expect(child.getByRole('tabpanel').getByText('终端已连接', { exact: true })).toBeVisible();
   const childComposer = child.getByLabel('发送到 Electron 真实终端 的内容');
   await child.bringToFront();

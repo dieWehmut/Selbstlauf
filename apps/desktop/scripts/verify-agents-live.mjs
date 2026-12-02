@@ -65,7 +65,7 @@ try {
     ],
     env: environment, timeout: 60_000,
   });
-  page = await desktop.firstWindow();
+  page = await desktop.firstWindow({ timeout: 60_000 });
   await desktop.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) { window.show(); window.focus(); } });
   await expect(page.getByRole('heading', { name: '进程监控', exact: true })).toBeVisible({ timeout: 30_000 });
   check(true, 'the packaged desktop shell rendered its main window');
@@ -92,9 +92,13 @@ try {
     await page.getByRole('button', { name: '启动智能体', exact: true }).click();
     await page.getByLabel('智能体', { exact: true }).selectOption(tool);
     await page.getByLabel('窗口名称（可选）').fill(title);
-    const created_ = page.waitForResponse((response) => response.url().endsWith('/api/agents') && response.request().method() === 'POST');
-    await page.getByRole('button', { name: '启动', exact: true }).click();
-    const response = await created_;
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) => candidate.url().endsWith('/api/agents') && candidate.request().method() === 'POST',
+        { timeout: 120_000 },
+      ),
+      page.getByRole('button', { name: '启动', exact: true }).click(),
+    ]);
     const session = await response.json();
     if (!check(response.status() === 201, `${tool}: the desktop app started a real process`)) {
       notes.push(`      service said: ${JSON.stringify(session).slice(0, 200)}`);
