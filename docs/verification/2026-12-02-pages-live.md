@@ -14,7 +14,7 @@
 | 页面最后修改时间 | `2026-12-02 02:37:40 UTC` |
 | 浏览器复核时间 | `2026-12-02 04:06:12 UTC`（上海时间 12:06:12） |
 
-HTML、JavaScript、CSS、Web App Manifest 和图标都从 `/Selbstlauf/` 子路径返回 `200`。实际页面加载的入口资源为 `/Selbstlauf/assets/index-CgCq9ori.js` 和 `/Selbstlauf/assets/index-NrUoKxrC.css`。
+线上 HTML 返回 `200`，页面实际加载的模块和样式入口均位于 `/Selbstlauf/` 子路径：`/Selbstlauf/assets/index-CgCq9ori.js` 和 `/Selbstlauf/assets/index-NrUoKxrC.css`。
 
 ## 响应式视口
 
