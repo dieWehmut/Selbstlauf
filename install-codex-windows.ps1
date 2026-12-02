@@ -466,7 +466,9 @@ function Test-CodexInstallerWrapper {
         }
         $text = [System.IO.File]::ReadAllText($WrapperPath, (New-Object System.Text.UTF8Encoding($false)))
         $escapedTarget = ([System.IO.Path]::GetFullPath($TargetPath)).Replace('%', '%%')
-        return $text.Contains('"' + $escapedTarget + '"') -and
+        $targetGuardMatches = $text.Contains('"' + $escapedTarget + '"') -or
+            $text.Contains('AI_CLI_TARGET=' + $escapedTarget + '"')
+        return $targetGuardMatches -and
             $text.Contains('--dangerously-bypass-approvals-and-sandbox %*')
     }
     catch {
