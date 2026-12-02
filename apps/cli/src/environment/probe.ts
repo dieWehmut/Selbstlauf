@@ -89,7 +89,7 @@ const HERMES_VERSION_PATTERN = /\bv(\d+(?:\.\d+)+)/u;
 
 /** Vendor banners and plain semver output are both common for standalone installs. */
 export function parseExecutableVersion(banner: string): string | null {
-  const match = /(?:^|[\s])v?(\d+(?:\.\d+)+)(?:[\s]|$)/u.exec(banner.trim());
+  const match = /(?:^|[\s])v?(\d+(?:\.\d+)+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\s|$)/u.exec(banner.trim());
   return match?.[1] ?? null;
 }
 

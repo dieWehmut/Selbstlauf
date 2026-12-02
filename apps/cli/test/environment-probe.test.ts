@@ -84,6 +84,19 @@ test('asks the registry for every npm-published tool', async () => {
   ]);
 });
 
+test('preserves prerelease suffixes in standalone CLI versions', async () => {
+  assert.equal(parseExecutableVersion('0.2.2-rc.1\n'), '0.2.2-rc.1');
+  assert.equal(parseExecutableVersion('DeepSeek Harness 0.2.2-rc.5\n'), '0.2.2-rc.5');
+  assert.equal(parseExecutableVersion('grok 1.0.97 (945b2101f8a1)'), '1.0.97');
+
+  const installed = await readInstalledVersions({
+    runNpm: async () => '{}',
+    fileExists: (executable) => executable === 'dsh',
+    runExecutable: async () => '0.2.2-rc.1\n',
+  });
+  assert.equal(installed.find((entry) => entry.id === 'dsh')?.installed, '0.2.2-rc.1');
+});
+
 test('standalone CLI versions are readable without a global npm package', async () => {
   for (const banner of ['1.2.3', 'v1.2.3', 'qwen v1.2.3', 'crush version 1.2.3\n']) {
     assert.equal(parseExecutableVersion(banner), '1.2.3', banner);
