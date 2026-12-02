@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { AGENT_REGISTRY } from '../../../cli/src/agents/registry';
+import { AGENT_REGISTRY, agentInstallCommand } from '../../../cli/src/agents/registry';
 import type { AgentApi, AgentCatalog } from '../api/agents';
 import { useI18n } from '../i18n';
 import { ToolIcon } from '../sidebar/ToolIcon';
@@ -10,7 +10,17 @@ import './agents.css';
 // Publisher metadata is safe to show without a native service; its installation state remains unknown.
 const unknownTools: AgentCatalog['tools'] = AGENT_REGISTRY
   .filter((entry) => entry.kind !== 'shell' && entry.kind !== 'custom')
-  .map((entry) => ({ id: entry.id, label: entry.label, kind: entry.kind, command: null, available: false }));
+  .map((entry) => ({
+    id: entry.id,
+    label: entry.label,
+    kind: entry.kind,
+    command: null,
+    available: false,
+    installCommand: agentInstallCommand(entry, 'linux'),
+    installUrl: entry.installUrl,
+    docsUrl: entry.docsUrl,
+    guideUrls: entry.guideUrls ? [...entry.guideUrls] : undefined,
+  }));
 
 export function AgentInstallationInventory({ api, demo = false }: { api: AgentApi; demo?: boolean }) {
   const { t } = useI18n();

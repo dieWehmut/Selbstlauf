@@ -11,6 +11,7 @@ export const componentMessages: Translations = {
   '重新检测': { zhTW: '重新偵測', en: 'Detect again', ja: '再検出' },
   '官方安装': { zhTW: '官方安裝', en: 'Official installation', ja: '公式インストール' },
   '官方文档': { zhTW: '官方文件', en: 'Official documentation', ja: '公式ドキュメント' },
+  '安装命令': { zhTW: '安裝指令', en: 'Installation command', ja: 'インストールコマンド' },
   'AgentRouter 接入指南': { zhTW: 'AgentRouter 接入指南', en: 'AgentRouter setup guide', ja: 'AgentRouter 接続ガイド' },
   '默认启动参数': { zhTW: '預設啟動參數', en: 'Default launch arguments', ja: '既定の起動引数' },
   '在编辑器中安装并打开此扩展，然后按接入指南配置模型。': { zhTW: '在編輯器中安裝並開啟此擴充套件，然後依接入指南設定模型。', en: 'Install and open this extension in your editor, then configure the model using the setup guide.', ja: 'エディターで拡張機能をインストールして開き、接続ガイドに従ってモデルを設定してください。' },

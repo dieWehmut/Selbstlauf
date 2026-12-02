@@ -124,7 +124,7 @@ export function AgentLauncher(props: {
               <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />{t('重新检测')}
             </button>
           </div>}
-          {application && <AgentInstallationDetails tool={selected} />}
+          {application && <AgentInstallationDetails tool={selected} showGuidance={false} />}
           {guided && <p className="agent-help">{selected?.kind === 'extension'
             ? selected.installation?.status === 'installed'
               ? t('在编辑器中打开此扩展，然后按接入指南配置模型。')

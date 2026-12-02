@@ -14,6 +14,11 @@
 .agent-installation__badge--installed { color: var(--green); background: color-mix(in srgb, var(--green) 10%, var(--panel)); }
 .agent-installation__paths { display: grid; gap: 8px; margin: 0; font-size: 11px; }
 .agent-installation__paths dt { margin-bottom: 4px; color: var(--faint); }
+.agent-installation__command { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--panel-soft); font-size: 11px; }
+.agent-installation__command span { color: var(--faint); }
+.agent-installation__command code { overflow-wrap: anywhere; color: var(--muted); }
+.agent-installation__actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.agent-installation__actions a { display: inline-flex; align-items: center; gap: 5px; width: fit-content; color: var(--accent); font-size: 12px; }
 .agent-installation__paths dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 .agent-installation code { font-family: var(--mono); overflow-wrap: anywhere; }
 .agent-inventory > .agent-help, .agent-inventory > .agent-error { margin-bottom: 16px; }

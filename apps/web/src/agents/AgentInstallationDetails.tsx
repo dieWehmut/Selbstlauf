@@ -1,5 +1,6 @@
 import type { AgentCatalog } from '../api/agents';
 import { useI18n } from '../i18n';
+import { ExternalLink } from 'lucide-react';
 
 type CatalogTool = AgentCatalog['tools'][number];
 
@@ -10,7 +11,7 @@ export function installationLabel(tool: CatalogTool): '已安装' | '未找到' 
   return '未知';
 }
 
-export function AgentInstallationDetails({ tool }: { tool: CatalogTool }) {
+export function AgentInstallationDetails({ tool, showGuidance = true }: { tool: CatalogTool; showGuidance?: boolean }) {
   const { t } = useI18n();
   const result = tool.installation;
   const state = result?.status ?? 'unknown';
@@ -28,5 +29,16 @@ export function AgentInstallationDetails({ tool }: { tool: CatalogTool }) {
       </div>)}
     </dl>}
     {result?.reason && <p className="agent-help">{t('检测说明：{detail}', { detail: t(result.reason) })}</p>}
+    {showGuidance && state !== 'installed' && tool.installCommand && <div className="agent-installation__command">
+      <span>{t('安装命令')}</span><code>{tool.installCommand}</code>
+    </div>}
+    {showGuidance && (tool.installUrl || tool.docsUrl) && <div className="agent-installation__actions">
+      {tool.installUrl && <a href={tool.installUrl} target="_blank" rel="noreferrer" aria-label={`${t('官方安装')}：${t(tool.label)}`}>
+        {t('官方安装')}<ExternalLink size={13} aria-hidden="true" />
+      </a>}
+      {tool.docsUrl && <a href={tool.docsUrl} target="_blank" rel="noreferrer" aria-label={`${t('官方文档')}：${t(tool.label)}`}>
+        {t('官方文档')}<ExternalLink size={13} aria-hidden="true" />
+      </a>}
+    </div>}
   </div>;
 }
