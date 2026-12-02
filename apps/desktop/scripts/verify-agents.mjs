@@ -75,12 +75,14 @@ try {
   await page.getByRole('button', { name: '独立窗口', exact: true }).click();
   const child = await opened;
   await expect(child.getByRole('tabpanel').getByText('终端已连接', { exact: true })).toBeVisible();
-  await child.getByLabel('发送到 Electron 真实终端 的内容').fill('Electron 独立窗口输入');
-  await child.getByRole('button', { name: '发送', exact: true }).click();
+  const childComposer = child.getByLabel('发送到 Electron 真实终端 的内容');
+  await childComposer.fill('Electron 独立窗口输入');
+  await childComposer.press('Control+Enter');
   await expect.poll(output).toContain('REPLY Electron 独立窗口输入');
   await child.close();
-  await page.getByLabel('发送到 Electron 真实终端 的内容').fill('子窗口关闭后继续');
-  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const mainComposer = page.getByLabel('发送到 Electron 真实终端 的内容');
+  await mainComposer.fill('子窗口关闭后继续');
+  await mainComposer.press('Control+Enter');
   await expect.poll(output).toContain('REPLY 子窗口关闭后继续');
   await page.screenshot({ path: join(artifacts, packaged === undefined ? 'desktop-terminal.png' : 'packaged-desktop-terminal.png'), fullPage: true });
   process.stdout.write(`Electron ${packaged === undefined ? 'checkout' : 'packaged'}: native PTY, Unicode/multiline input, output and child window passed\n`);
