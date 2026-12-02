@@ -243,6 +243,17 @@ class ApplyTests(PatcherTestCase):
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse((self.root / ".codex-compact-state.json").exists())
 
+    def test_state_commit_failure_restores_the_original_config(self):
+        self.write_config(BASIC)
+        before = self.config.read_bytes()
+        (self.root / ".codex-compact-state.json").mkdir()
+
+        result = self.apply()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("original was restored", result.stderr)
+        self.assertEqual(self.config.read_bytes(), before)
+
     def test_chinese_comments_survive(self):
         self.write_config(
             'model_provider = "GW"\n%s\nmodel_context_window = 100000\n' % CJK_COMMENT

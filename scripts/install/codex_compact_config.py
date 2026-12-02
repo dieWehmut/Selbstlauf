@@ -56,6 +56,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 SCHEMA_VERSION = 1
 STATE_FILE = ".codex-compact-state.json"
@@ -456,9 +457,25 @@ def read_state(config_path):
 
 def write_state(config_path, state):
     path = state_path(config_path)
-    with open(path, "w", encoding="utf-8", newline="\n") as stream:
-        json.dump(state, stream, ensure_ascii=False, indent=2, sort_keys=True)
-        stream.write("\n")
+    directory = os.path.dirname(path)
+    descriptor, temporary = tempfile.mkstemp(prefix=".codex-compact-state-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(state, stream, ensure_ascii=False, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def drop_state(config_path):
@@ -846,24 +863,31 @@ def cmd_apply(args):
 
     before_ok = None if args.skip_validation else validate_text(original.text(), config)
     backup = make_backup(config)
-    working.write(config)
-    if not args.skip_validation:
-        after_ok = validate_text(working.text(), config)
-        if after_ok is False and before_ok is not False:
-            shutil.copy2(backup, config)
+    try:
+        working.write(config)
+        if not args.skip_validation:
+            after_ok = validate_text(working.text(), config)
+            if after_ok is False and before_ok is not False:
+                raise ConfigError("the edited config failed validation")
+        write_state(config, {
+            "schemaVersion": SCHEMA_VERSION,
+            "configPath": os.path.abspath(config),
+            "provider": provider,
+            "limitRatio": ratio,
+            "appliedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "backupPath": os.path.abspath(backup),
+            "edits": edits,
+        })
+    except Exception as error:
+        shutil.copy2(backup, config)
+        if isinstance(error, ConfigError) and "failed validation" in str(error):
             raise ConfigError(
                 "the edited config failed validation, so the original was restored from\n%s" % backup
-            )
-
-    write_state(config, {
-        "schemaVersion": SCHEMA_VERSION,
-        "configPath": os.path.abspath(config),
-        "provider": provider,
-        "limitRatio": ratio,
-        "appliedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "backupPath": os.path.abspath(backup),
-        "edits": edits,
-    })
+            ) from error
+        raise ConfigError(
+            "the edited config or state could not be committed, so the original was restored from\n%s: %s"
+            % (backup, error)
+        ) from error
     print("patched %s" % config)
     print_notes(notes)
     print("  - backup: %s" % backup)
