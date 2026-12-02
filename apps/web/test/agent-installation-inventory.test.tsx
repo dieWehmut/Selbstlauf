@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { AGENT_REGISTRY } from '../../cli/src/agents/registry';
 import type { AgentApi, AgentCatalog } from '../src/api/agents';
+import { AgentInstallationDetails } from '../src/agents/AgentInstallationDetails';
 import { AgentInstallationInventory } from '../src/agents/AgentInstallationInventory';
 
 const catalog: AgentCatalog = { platform: 'win32', defaultCwd: 'C:\\Work', tools: [
@@ -44,6 +45,9 @@ describe('agent installation inventory', () => {
     expect(screen.getByTestId('agent-installation-grok')).toHaveTextContent('未找到');
     expect(within(desktop).getByRole('link', { name: '官方安装：Cursor' }))
       .toHaveAttribute('href', 'https://cursor.com/downloads');
+    expect(within(desktop).getByRole('link', { name: '官方文档：Cursor' }))
+      .toHaveAttribute('href', 'https://cursor.com/docs');
+    expect(within(screen.getByTestId('agent-inventory-codex')).queryByText('安装命令')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-inventory-shell')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-inventory-custom')).not.toBeInTheDocument();
     expect(within(desktop).queryByText(/运行中/u)).not.toBeInTheDocument();
@@ -90,6 +94,8 @@ describe('agent installation inventory', () => {
     for (const product of products) {
       const card = screen.getByTestId(`agent-inventory-${product.id}`);
       expect(within(card).getByRole('link', { name: `官方安装：${product.label}` })).toHaveAttribute('href', product.installUrl);
+      if (product.docsUrl) expect(within(card).getByRole('link', { name: `官方文档：${product.label}` })).toHaveAttribute('href', product.docsUrl);
+      if (product.installCommand) expect(within(card).getByText(product.installCommand)).toBeVisible();
       expect(card.querySelector('input, select, textarea')).toBeNull();
     }
     expect(screen.queryByTestId('agent-inventory-shell')).not.toBeInTheDocument();
@@ -97,6 +103,11 @@ describe('agent installation inventory', () => {
     expect(screen.queryByText('启动命令未找到')).not.toBeInTheDocument();
     expect(remote.catalog).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: '重新检测智能体应用' })).not.toBeInTheDocument();
+  });
+
+  it('can defer installation guidance when the launcher already renders it', () => {
+    render(<AgentInstallationDetails tool={catalog.tools[0]} showGuidance={false} />);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 
   it('ignores a pending catalog result after switching to the hosted demo', async () => {
