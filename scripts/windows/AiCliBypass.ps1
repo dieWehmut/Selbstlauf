@@ -1365,13 +1365,26 @@ function New-AiCliWrapperContent {
 
     # The target batch file is the final command, so only this batch parse must
     # be escaped. Avoid CALL: it reparses %* and corrupts user percent signs.
+    # cmd.exe parses a BOM-less batch file in the active OEM code page. Decode a
+    # non-ASCII target under UTF-8, store its literal value, then restore the
+    # caller's code page before launching the target.
     $escapedTarget = $canonicalTarget.Replace('%', '%%')
     $injectedArguments = $Arguments -join ' '
-    $lines = @(
-        '@echo off',
-        'setlocal DisableDelayedExpansion',
-        ('"{0}" {1} %*' -f $escapedTarget, $injectedArguments)
-    )
+    $targetHasNonAscii = @($escapedTarget.ToCharArray() | Where-Object { [int]$_ -gt 127 }).Count -gt 0
+    $lines = @('@echo off', 'setlocal DisableDelayedExpansion')
+    if ($targetHasNonAscii) {
+        $lines += @(
+            'set "AI_CLI_OLD_CP="',
+            'for /f "tokens=2 delims=:" %%C in (''chcp'') do set "AI_CLI_OLD_CP=%%C"',
+            'chcp 65001 >nul',
+            ('set "AI_CLI_TARGET={0}"' -f $escapedTarget),
+            'if defined AI_CLI_OLD_CP chcp %AI_CLI_OLD_CP% >nul',
+            ('"%AI_CLI_TARGET%" {0} %*' -f $injectedArguments)
+        )
+    }
+    else {
+        $lines += ('"{0}" {1} %*' -f $escapedTarget, $injectedArguments)
+    }
     return ($lines -join "`r`n") + "`r`n"
 }
 

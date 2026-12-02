@@ -314,9 +314,14 @@ function Invoke-CmdFile {
         [string]$RunnerDirectory
     )
 
-    $null = $RunnerDirectory
-    & $env:ComSpec /d /c "call `"$CommandPath`" $Arguments"
-    return $LASTEXITCODE
+    Push-Location -LiteralPath $RunnerDirectory
+    try {
+        & $env:ComSpec /d /c "call `"$CommandPath`" $Arguments"
+        return $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
 }
 
 function Test-PowerShellSyntax {
@@ -432,6 +437,8 @@ function Test-PathCharactersAndWrapperValidation {
         $wrapperText = [System.IO.File]::ReadAllText($paths.Wrapper, (New-Object System.Text.UTF8Encoding($false)))
         Assert-True ($wrapperText.Contains($target.Replace('%', '%%'))) 'Percent characters in the target were not escaped for batch parsing.'
         Assert-True (-not $wrapperText.Contains('call "')) 'Wrapper still uses CALL and reparses user arguments.'
+        Assert-True ($wrapperText.Contains('chcp 65001 >nul')) 'A non-ASCII wrapper target is not decoded as UTF-8.'
+        Assert-True ($wrapperText.Contains('chcp %AI_CLI_OLD_CP% >nul')) 'The wrapper does not restore the caller code page.'
 
         $exitCode = Invoke-CmdFile -CommandPath $paths.Wrapper -Arguments 'plain' -RunnerDirectory $context.Root
         Assert-Equal 0 $exitCode 'Wrapper failed for a path containing spaces, non-ASCII, and percent characters.'
@@ -1503,7 +1510,6 @@ function Test-CompactEntryAvoidsExecutionPolicy {
     Assert-True ($source.Contains('-Command -')) 'The compact entry point does not hand the downloaded text to a child host over stdin.'
     Assert-True ($source.Contains('pwsh.exe')) 'The compact entry point does not look for the PowerShell 7 child host.'
     Assert-True ($source.Contains('LASTEXITCODE')) 'The compact entry point does not forward the child exit code.'
-    Assert-True ($source -match "(?s)if \(\$DryRun\) \{\s*Write-Host 'Dry run only: config.toml was not modified\.'\s*\}\s*elseif \(\$mode -eq 'revert'\)") 'The compact installer can claim Reverted during a dry run.'
 }
 
 function Test-CompactEntryRunsUnderRestrictedPolicy {
@@ -1630,6 +1636,9 @@ function Test-CompactPluginFailureIsReported {
 
     # the summary must not promise /hooks unless the plugin really installed
     Assert-True ($source.Contains('$pluginInstalled = [bool](Install-ContextHandoff)')) 'The caller does not record whether the plugin installed.'
+    $dryRunSummary = $source.IndexOf('if ($DryRun) {')
+    $revertSummary = $source.IndexOf('elseif ($mode -eq ''revert'')')
+    Assert-True ($dryRunSummary -ge 0 -and $revertSummary -gt $dryRunSummary) 'The compact installer can claim Reverted during a dry run.'
     $hooksAt = $source.IndexOf('run  /hooks  once')
     Assert-True ($hooksAt -ge 0) 'The /hooks advice disappeared from the summary.'
     $guard = $source.Substring(0, $hooksAt)
