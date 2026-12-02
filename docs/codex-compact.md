@@ -201,6 +201,8 @@ curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-c
 `~/.codex/codex-handoff.json` 里的 `notify` 写成 `false`：**保留文字提醒，去掉弹窗**，
 文件里其余的键原样保留。
 
+`revert` 只撤销压缩配置：它不会卸载插件，也不会还原 `codex-handoff.json` 中的 `notify`。如需恢复弹窗，手工把该键改为 `true`。
+
 装好后需要在 Codex TUI 里执行一次 `/hooks` 信任这些钩子，否则它们不会运行。
 不想要插件时加 `-SkipPlugin` / `--skip-plugin`。
 

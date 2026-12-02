@@ -8,7 +8,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%2B-0078D4?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell)](https://learn.microsoft.com/powershell/)
-[![Tools](https://img.shields.io/badge/AI_CLI-3-2E8B57?style=flat-square)](#supported-tools)
+[![Agents](https://img.shields.io/badge/Agents-24-2E8B57?style=flat-square)](implementation/agent-install-matrix.md)
 [![License](https://img.shields.io/badge/License-MIT-333333?style=flat-square)](../LICENSE)
 
 </div>
