@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { AGENT_REGISTRY } from '../../cli/src/agents/registry';
+import { AGENT_REGISTRY, agentInstallCommand } from '../../cli/src/agents/registry';
 import type { AgentApi, AgentCatalog } from '../src/api/agents';
 import { AgentInstallationDetails } from '../src/agents/AgentInstallationDetails';
 import { AgentInstallationInventory } from '../src/agents/AgentInstallationInventory';
@@ -95,7 +95,8 @@ describe('agent installation inventory', () => {
       const card = screen.getByTestId(`agent-inventory-${product.id}`);
       expect(within(card).getByRole('link', { name: `官方安装：${product.label}` })).toHaveAttribute('href', product.installUrl);
       if (product.docsUrl) expect(within(card).getByRole('link', { name: `官方文档：${product.label}` })).toHaveAttribute('href', product.docsUrl);
-      if (product.installCommand) expect(within(card).getByText(product.installCommand)).toBeVisible();
+      const installCommand = agentInstallCommand(product, 'linux');
+      if (installCommand) expect(within(card).getByText(installCommand)).toBeVisible();
       expect(card.querySelector('input, select, textarea')).toBeNull();
     }
     expect(screen.queryByTestId('agent-inventory-shell')).not.toBeInTheDocument();
