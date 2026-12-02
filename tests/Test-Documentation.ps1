@@ -58,11 +58,39 @@ function Read-Utf8 {
     return [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+function Remove-FencedCode {
+    param([string]$Text)
+
+    $visibleLines = New-Object System.Collections.Generic.List[string]
+    $fenceCharacter = $null
+    $fenceLength = 0
+    foreach ($line in [regex]::Split($Text, '\r?\n')) {
+        $fence = [regex]::Match($line, '^\s*(`{3,}|~{3,})')
+        if ($fence.Success) {
+            $marker = $fence.Groups[1].Value
+            if ($null -eq $fenceCharacter) {
+                $fenceCharacter = $marker.Substring(0, 1)
+                $fenceLength = $marker.Length
+            }
+            elseif ($marker.Substring(0, 1) -eq $fenceCharacter -and $marker.Length -ge $fenceLength) {
+                $fenceCharacter = $null
+                $fenceLength = 0
+            }
+            continue
+        }
+        if ($null -eq $fenceCharacter) {
+            [void]$visibleLines.Add($line)
+        }
+    }
+    return ($visibleLines -join "`n")
+}
+
 function Assert-LinksResolve {
     param([string]$Path, [string]$Text)
 
+    $visibleText = Remove-FencedCode $Text
     $pattern = '(?m)\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)'
-    foreach ($match in [regex]::Matches($Text, $pattern)) {
+    foreach ($match in [regex]::Matches($visibleText, $pattern)) {
         $target = [string]$match.Groups[1].Value
         if ($target -match '^(?i:[a-z][a-z0-9+.-]*:|//|#)') {
             continue
@@ -101,8 +129,24 @@ foreach ($readmePath in $script:Readmes) {
     Assert-Documentation ($readme -match '(?i)-Startup|启动|啟動') "Watchdog startup-task control is missing in $readmePath"
     Assert-Documentation ($readme -match '(?i)install-manifest\.json|ownership manifest|所有權 manifest|所有权 manifest') "Watchdog ownership boundary is missing in $readmePath"
     Assert-Documentation ($readme.Contains('/api/watchdog/start') -and $readme.Contains('/api/watchdog/stop') -and $readme.Contains('/api/uninstall')) "WebUI lifecycle routes are missing in $readmePath"
+    $agentBadgeTarget = if ($readmePath -eq (Join-Path $script:RepositoryRoot 'README.md')) {
+        'docs/implementation/agent-install-matrix.md'
+    }
+    else {
+        'implementation/agent-install-matrix.md'
+    }
+    $agentBadge = '[![Agents](https://img.shields.io/badge/Agents-24-2E8B57?style=flat-square)](' + $agentBadgeTarget + ')'
+    Assert-Documentation ($readme.Contains($agentBadge)) "The linked Agents=24 badge is missing or targets the wrong file in $readmePath"
     Assert-LinksResolve -Path $readmePath -Text $readme
 }
+
+$documentationPaths = @(Get-ChildItem -LiteralPath (Join-Path $script:RepositoryRoot 'docs') -Filter '*.md' -File -Recurse | Sort-Object FullName)
+foreach ($documentPath in $documentationPaths) {
+    Assert-LinksResolve -Path $documentPath.FullName -Text (Read-Utf8 $documentPath.FullName)
+}
+
+$compactDocumentation = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\codex-compact.md')
+Assert-Documentation ($compactDocumentation -match '(?m)^`revert`.*`codex-handoff\.json`.*`notify`.*`true`') 'The compact revert boundary and popup recovery are not documented on one line.'
 
 $license = Join-Path $script:RepositoryRoot 'LICENSE'
 Assert-Documentation (Test-Path -LiteralPath $license -PathType Leaf) 'LICENSE is missing.'
