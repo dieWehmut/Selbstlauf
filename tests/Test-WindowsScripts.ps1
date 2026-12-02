@@ -1503,6 +1503,7 @@ function Test-CompactEntryAvoidsExecutionPolicy {
     Assert-True ($source.Contains('-Command -')) 'The compact entry point does not hand the downloaded text to a child host over stdin.'
     Assert-True ($source.Contains('pwsh.exe')) 'The compact entry point does not look for the PowerShell 7 child host.'
     Assert-True ($source.Contains('LASTEXITCODE')) 'The compact entry point does not forward the child exit code.'
+    Assert-True ($source -match "(?s)if \(\$DryRun\) \{\s*Write-Host 'Dry run only: config.toml was not modified\.'\s*\}\s*elseif \(\$mode -eq 'revert'\)") 'The compact installer can claim Reverted during a dry run.'
 }
 
 function Test-CompactEntryRunsUnderRestrictedPolicy {

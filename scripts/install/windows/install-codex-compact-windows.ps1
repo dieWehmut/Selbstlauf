@@ -243,11 +243,11 @@ if ($mode -eq 'apply' -and -not $DryRun -and -not $SkipPlugin) {
 }
 
 Write-Host ''
-if ($mode -eq 'revert') {
-    Write-Host 'Reverted. Restart Codex so it reloads config.toml.'
-}
-elseif ($DryRun) {
+if ($DryRun) {
     Write-Host 'Dry run only: config.toml was not modified.'
+}
+elseif ($mode -eq 'revert') {
+    Write-Host 'Reverted. Restart Codex so it reloads config.toml.'
 }
 else {
     Write-Host 'Next steps:'
