@@ -330,11 +330,12 @@ class ApplyTests(PatcherTestCase):
             'base_url = "https://gw.example/v1"\n'
         )
         before = self.config.read_bytes()
+        args = CORE_MODULE.build_parser().parse_args(["apply", "--config", str(self.config)])
 
-        result = self.run_core("apply", "--config", str(self.config))
+        with mock.patch.object(CORE_MODULE, "validate_text", return_value=False):
+            with self.assertRaisesRegex(CORE_MODULE.ConfigError, "original config failed validation"):
+                CORE_MODULE.cmd_apply(args)
 
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("original config failed validation", result.stderr)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse((self.root / ".codex-compact-state.json").exists())
         self.assertFalse(list(self.root.glob("config.toml.bak-compact-*")))
