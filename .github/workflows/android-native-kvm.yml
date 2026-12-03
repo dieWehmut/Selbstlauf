@@ -1,0 +1,94 @@
+name: Android native KVM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-native-kvm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-bridge:
+    name: NativeBridgeTest (API 36, KVM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Guard the KVM workflow contract
+        run: python3 tests/test_android_native_workflow.py
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK and API 36 system image
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 emulator system-images;android-36;google_apis;x86_64'
+
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build CLI and Android APKs
+        run: |
+          npm run build --workspace @ai-cli-bypass/cli
+          npm run sync --workspace @ai-cli-bypass/mobile
+          cd apps/mobile/android
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Run four NativeBridgeTest tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # The hosted runner is slower than local KVM. Keep this override in CI only;
+          # NativeBridgeTest's default remains 10 seconds.
+          SELBSTLAUF_ANDROID_SCRIPT_TIMEOUT_MS: '30000'
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: selbstlauf-api36
+          cores: 2
+          ram-size: 2048M
+          emulator-boot-timeout: 600
+          disable-animations: true
+          disable-spellchecker: true
+          emulator-options: >-
+            -no-window -no-snapshot -noaudio -no-boot-anim
+            -gpu swiftshader_indirect -accel on
+            -camera-back none -camera-front none
+          script: |
+            adb wait-for-device
+            node scripts/verify/mobile-android-live.mjs
+
+      - name: Upload instrumentation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-kvm
+          path: tmp/mobile-android-live
+          if-no-files-found: warn
+          retention-days: 7
