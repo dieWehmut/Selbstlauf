@@ -205,7 +205,8 @@ test.describe('Selbstlauf watchdog workbench', () => {
     // The manual install block opens and carries the real commands.
     await panel.getByRole('button', { name: /手动安装命令/ }).click();
     await expect(panel.getByTestId('manual-commands')).toContainText('npm i -g @openai/codex@latest');
-    await expect(panel.getByTestId('manual-commands')).toContainText('npm i -g openclaw@latest');
+    await expect(panel.getByTestId('manual-commands')).toContainText('npm i -g @opencode/cli@latest');
+    await expect(panel.getByTestId('manual-commands')).toContainText('npm i -g openclaw@latest --allow-scripts=openclaw');
     await expect(panel.getByTestId('manual-commands')).toContainText('npm i -g @qwen-code/qwen-code@latest');
     await expect(panel.getByTestId('manual-commands')).not.toContainText('hermes');
 
