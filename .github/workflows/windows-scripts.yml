@@ -34,3 +34,7 @@ jobs:
       - name: Run the full Windows script suite
         shell: powershell
         run: .\tests\Test-WindowsScripts.ps1
+
+      - name: Run documentation consistency checks
+        shell: powershell
+        run: .\tests\Test-Documentation.ps1
