@@ -47,7 +47,7 @@ test('desktop folders and similarly named executable directories do not prove in
   assert.equal(inventory.size, 22);
 });
 
-test('Windows registry locations verify actual executables and distinguish both WorkBuddy editions', async () => {
+test('Windows registry locations identify WorkBuddy AI but keep the shared WorkBuddy image edition-unknown', async () => {
   const f = fixture();
   const domestic = 'D:\\apps\\WorkBuddy\\WorkBuddy.exe';
   const international = 'D:\\apps\\WorkBuddyAI\\WorkBuddyAI.exe';
@@ -61,21 +61,37 @@ test('Windows registry locations verify actual executables and distinguish both 
     { displayName: 'Cursor helper', installLocation: 'D:\\fake', displayIcon: null },
   ];
   const inventory = await detectAgentInstallations({ platform: 'win32', home: 'C:\\Users\\fixture', env: {}, files: f.files, windows: async () => snapshot });
-  assert.deepEqual(inventory.get('workbuddy'), { status: 'installed', path: domestic, source: 'windows-registry' });
+  assert.deepEqual(inventory.get('workbuddy'), {
+    status: 'unknown', path: domestic, reason: '检测到 WorkBuddy；共享 WorkBuddy.exe 无法确认国内版。',
+  });
   assert.deepEqual(inventory.get('workbuddy-intl'), { status: 'installed', path: international, source: 'windows-registry' });
   assert.equal(inventory.get('zcode')?.path, zcode);
   assert.equal(inventory.get('cursor')?.status, 'not-found');
 });
 
+test('a standard-location shared WorkBuddy image remains edition-unknown during later Windows scans', async () => {
+  const f = fixture();
+  const path = 'C:\\Users\\fixture\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe';
+  f.executables.add(path);
+  const inventory = await detectAgentInstallations({ platform: 'win32', home: 'C:\\Users\\fixture', env: {}, files: f.files, windows: async () => emptyWindows() });
+  assert.deepEqual(inventory.get('workbuddy'), {
+    status: 'unknown', path, reason: '检测到 WorkBuddy；共享 WorkBuddy.exe 无法确认国内版。',
+  });
+  assert.notEqual(inventory.get('workbuddy-intl')?.status, 'installed');
+});
+
 test('registry display names and argv-free process paths cannot interchange WorkBuddy editions', async () => {
   const f = fixture();
+  const domestic = 'D:\\unknown\\WorkBuddy.exe';
   const international = 'D:\\unknown\\WorkBuddyAI.exe';
-  f.executables.add(international);
+  f.executables.add(domestic); f.executables.add(international);
   const snapshot = emptyWindows();
   snapshot.registry = [{ displayName: 'WorkBuddy helper', installLocation: 'D:\\unknown', displayIcon: international }];
-  snapshot.processes = [{ executablePath: international }, { executablePath: 'WorkBuddy.exe' }];
+  snapshot.processes = [{ executablePath: international }, { executablePath: domestic }];
   const inventory = await detectAgentInstallations({ platform: 'win32', home: 'C:\\Users\\fixture', env: {}, files: f.files, windows: async () => snapshot });
-  assert.equal(inventory.get('workbuddy')?.status, 'not-found');
+  assert.deepEqual(inventory.get('workbuddy'), {
+    status: 'unknown', path: domestic, reason: '检测到 WorkBuddy；共享 WorkBuddy.exe 无法确认国内版。',
+  });
   assert.deepEqual(inventory.get('workbuddy-intl'), { status: 'installed', path: international, source: 'running-executable' });
 });
 

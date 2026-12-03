@@ -167,7 +167,7 @@ async function scan(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: str
     let uncertain = candidates.length === 0;
     for (const path of candidates) {
       try {
-        if (await files.isExecutableFile(path, platform)) { result.set(id as AgentTool, { status: 'installed', path, source: 'standard-location' }); return; }
+        if (await files.isExecutableFile(path, platform)) { result.set(id as AgentTool, desktopInstallation(id as AgentTool, path, 'standard-location')); return; }
       } catch (cause) { if (!missing(cause)) uncertain = true; }
     }
     // Claude's Windows updater keeps executables in versioned app-* directories.
@@ -185,8 +185,9 @@ async function scan(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: str
   await Promise.all([windowsPending, desktopPending]);
   if (platform === 'win32') {
     await Promise.all(Object.entries(DESKTOPS).map(async ([id, identity]) => {
-      if (result.get(id as AgentTool)?.status === 'installed') return;
-      const candidates: { path: string; source: AgentInstallation['source'] }[] = [];
+      const known = result.get(id as AgentTool);
+      if (known?.status === 'installed' || known?.path) return;
+      const candidates: { path: string; source: NonNullable<AgentInstallation['source']> }[] = [];
       for (const entry of snapshot.registry.filter((item) => identity!.registry.test(item.displayName))) {
         const icon = entry.displayIcon?.replace(/,\s*-?\d+\s*$/u, '').replace(/^"(.*)"$/u, '$1');
         if (icon && paths.isAbsolute(icon)) {
@@ -212,7 +213,7 @@ async function scan(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: str
       let uncertain = snapshot.errors.length > 0 || result.get(id as AgentTool)?.status === 'unknown';
       for (const { path, source } of candidates) {
         try {
-          if (await files.isExecutableFile(path, platform)) { result.set(id as AgentTool, { status: 'installed', path, source }); return; }
+          if (await files.isExecutableFile(path, platform)) { result.set(id as AgentTool, desktopInstallation(id as AgentTool, path, source)); return; }
         } catch (cause) { if (!missing(cause)) uncertain = true; }
       }
       if (uncertain) result.set(id as AgentTool, { status: 'unknown', reason: '无法完整读取本机安装信息。' });
@@ -230,6 +231,13 @@ async function scan(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: str
 
 function missing(cause: unknown): boolean {
   return !!cause && typeof cause === 'object' && 'code' in cause && MISSING.has(String(cause.code));
+}
+
+function desktopInstallation(id: AgentTool, path: string, source: NonNullable<AgentInstallation['source']>): AgentInstallation {
+  if (id === 'workbuddy') {
+    return { status: 'unknown', path, reason: '检测到 WorkBuddy；共享 WorkBuddy.exe 无法确认国内版。' };
+  }
+  return { status: 'installed', path, source };
 }
 
 function desktopPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string, identity: DesktopIdentity): string[] {
