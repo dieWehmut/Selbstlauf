@@ -125,6 +125,19 @@ curl -L https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/reset-openco
 chmod +x reset-opencode.sh && ./reset-opencode.sh
 ```
 
+### WSL 快速入口
+
+在目标 WSL 发行版内按 Linux 方式安装 CLI（root/sudo 绕过脚本是另一条专用路径，不是通用 WSL 包管理器）：
+
+```bash
+wsl.exe --distribution Ubuntu-22.04 -- bash -lc 'npm i -g @openai/codex@latest && codex --version'
+```
+
+Windows 原生与每个 WSL 发行版是彼此独立的环境：npm 全局前缀、`CODEX_HOME` / `~/.codex`、
+认证、会话和配置都不共享，一边安装或登录不会出现在另一边。本机 watchdog 默认只发现 Windows
+进程；要监控 WSL，需在设置里选择恰好一个发行版（`wslDistribution`，默认空），并且只覆盖该
+发行版内的 CLI 及其产品数据，不声称 WSL 桌面 GUI。
+
 ## 工作原理
 
 Windows 入口脚本加载 `scripts/windows/AiCliBypass.ps1`，完成以下操作：
@@ -200,8 +213,10 @@ Codex 按 provider 名称决定压缩方式：自定义 provider 的 `name` 写�
 普通 message 项，于是报 `remote compaction v2 expected exactly one compaction output item,
 got 0 from 1 output items`，Gemini、Claude、DeepSeek 这类模型永远压缩不了。
 
-一键安装会把压缩切回本地摘要路径（任何模型都能压缩），并把不可达的自动压缩阈值
-下调到窗口的 90%：
+一键安装会把压缩切回 Codex 的本地摘要路径；这条路径只依赖模型能按普通对话完成摘要，
+不依赖 OpenAI 专有的 remote compaction 协议。已实测范围是 WSL 内 codex-cli 0.172.0 搭配
+Gemini 类第三方网关；Claude、DeepSeek 等模型走同一路径，但未逐一单独验证，也不覆盖所有
+模型或网关。脚本还会把不可达的自动压缩阈值下调到窗口的 90%：
 
 ```powershell
 # Windows
@@ -217,8 +232,11 @@ Windows 入口脚本**不会**把临时 `.ps1` 写到磁盘，也不按路径加
 `Restricted` 执行策略下同样可用，不会出现 `因为在此系统上禁止运行脚本`。远端分支仍会把共享的
 Python 核心临时下载到 `%TEMP%\codex-compact-core-*.py`；正常结束或捕获到异常时会尝试删除，
 强制终止、写入中途失败或删除失败时可能残留。存在改动时，非 dry-run `apply` 会修改
-`config.toml`、创建备份和状态文件；压缩核心成功返回后，它还会尝试安装可选插件（`-SkipPlugin`
-可跳过，插件安装失败不会回滚配置）。已经 clone 了仓库时，也可以走文件方式：
+`config.toml`、创建备份和状态文件；配置核心本身不访问网络、不调用模型，也不改 provider 的
+`base_url` 或密钥。压缩核心成功返回后，默认还会通过 `codex plugin marketplace add` /
+`codex plugin add` 联网（并经 git）安装第三方 `codex-context-handoff` 插件。加 `-SkipPlugin` /
+`--skip-plugin` 可完全跳过插件安装；插件安装失败不会回滚已经生效的配置。已经 clone 了仓库时，
+也可以走文件方式：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-codex-compact-windows.ps1 -DryRun
@@ -262,6 +280,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\continuation\stop-watchdog.ps
 ### 手机远程控制网关
 
 Android 客户端见 [apps/mobile](apps/mobile/README.md)，沿用 Orchester 的四栏导航、圆角卡片和六套主题，使用相同的霞鹜文楷。原生端支持配对、重连、会话控制与 xterm 终端输入输出。
+
+当前仓库只提供 **Debug** APK（`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`），用于本机测试；发布版本需要自行生成并配置签名，仓库不提供已签名安装包。`minSdkVersion` 为 24（Android 7.0+）。Android 原生端使用 Android Keystore 中的 AES 密钥加密 bearer token，密文保存在应用私有偏好中；电脑地址和设备名称以普通偏好保存。浏览器预览只在当前页面内存保存 token，刷新后需重新配对。
 
 在桌面或本机 WebUI 的“设置 → 手机远控”选择连接范围并启用，手机在“设置 → 电脑设备”输入电脑 IP 与一次性配对码。网关与桌面共享服务和托管窗口，可刷新配对码、撤销手机或单独关闭远控；关闭远控不结束智能体。启用偏好随服务重启恢复，端口占用等启动错误可在管理页修复。
 
@@ -388,6 +408,11 @@ Electron 桌面版把 watchdog 服务与 WebUI 放进同一个窗口，无需再
 卸载注册表项、内置服务健康检查、WebUI 可访问、卸载干净）；tag 触发时把安装程序发布到
 GitHub Release，否则保留为 workflow artifact。
 
+> [!WARNING]
+> 发布的安装程序**未签名**（release 工作流显式关闭代码签名），Windows SmartScreen 可能提示
+> “未知发布者”，请核对下载来源和校验值。CI 只对 **x64** 安装程序执行实际安装/卸载验收；
+> **arm64** 仅完成打包，未做安装或运行验收。
+
 该验收脚本还会启动一个带有受支持签名的探针进程，并要求**已安装**的应用把它发现出来、
 标记为存活、并写入 per-session 决策，然后才删除探针。只检查健康检查和 WebUI 是不够的：
 `tsc` 不会产出 PowerShell 资源，服务又把它当作自己的同级文件解析，如果安装程序漏带该资源，
@@ -408,7 +433,7 @@ npm --workspace apps/desktop run smoke         # 无界面校验内置服务
 
 ### 智能体窗口：真实输入输出
 
-侧栏的「智能体窗口」为每个窗口启动一个真实 PTY 进程，页面里显示的就是该进程自己写出的字节；键盘、多行粘贴和输入框发送都写回同一个 PTY。点「启动智能体」可以选择 Claude Code、OpenCode、Codex、Gemini CLI、Qwen Code、OpenClaw、Hermes Agent、Pi、Crush、Cline、Kilo Code、Grok Build、DeepSeek Harness 或终端，也可以填任意可执行文件；工作目录、窗口名称和每个参数都原样传入。OpenClaw 默认运行 `tui`，需要已配置的 gateway。
+侧栏的「智能体窗口」为每个窗口启动一个真实 PTY 进程，页面里显示的就是该进程自己写出的字节；键盘、多行粘贴和输入框发送都写回同一个 PTY。点「启动智能体」可以选择 Claude Code、OpenCode、Codex、Gemini CLI、Qwen Code、OpenClaw、Hermes Agent、Pi、Crush、Cline、Kilo Code、Grok Build、DeepSeek Harness 或终端，也可以填任意可执行文件；工作目录、窗口名称和每个参数都原样传入。OpenClaw 用 `npm i -g openclaw@latest --allow-scripts=openclaw` 安装（该包要求显式允许安装脚本），默认运行 `tui`，需要已配置的 gateway。
 
 目录覆盖 [AgentRouter](https://agentrouter.org/docs/) 的全部 17 篇工具指南：Roo Code 和 Claude App、Trae、ZCode、WorkBuddy、Craft Agents 也可从同一面板打开官方安装和接入指南，另保留 Antigravity、Cursor。WorkBuddy 国内版和国际版提供独立入口，分别链接 [workbuddy.cn](https://www.workbuddy.cn/) 和 [workbuddy.ai](https://www.workbuddy.ai/)；进程无法确认地区时仍显示通用 WorkBuddy。CLI 缺少时显示安装命令，环境设置支持安装官方 npm 包；Hermes 使用官方手动安装指南。安装后可点「重新检测」。桌面、浏览器和手机界面使用同一套官方图标，来源与 SHA-256 记录在 `apps/web/public/tool-icons/sources.json`。
 
@@ -420,6 +445,11 @@ npm start          # 构建并启动服务与 WebUI：http://127.0.0.1:48920
 npm run verify:agent-windows   # 用真实浏览器启动真实 CLI 并验证输入输出
 npm run verify:agent-windows:conpty   # Windows 原生：用 ConPTY 复核同一件事
 ```
+
+`npm start` 与 `npm --workspace apps/web run dev` 不是一回事：前者构建所有 workspace 并启动
+本机 CLI 服务，由服务托管构建后的 WebUI 和真实本机 API；后者只启动 Vite 前端开发服务器
+（默认 `http://127.0.0.1:4174`，把 `/api` 代理到 `127.0.0.1:48920`），不会启动服务，需另开
+`npm start` 才有真实数据。
 
 `scripts/verify/agent-windows-live.mjs` 会起一个使用一次性状态目录的服务，用 Chromium 走完「点启动 → 看到 CLI 自己的界面 → 输入 → 读到回复」整条路。真机记录见 [2026-10-22 验证](docs/verification/2026-10-22-agent-windows-live.md)：Claude Code 2.1.278、OpenCode 1.19.3、Codex 0.163.0 三个 TUI 都在窗口里画出来了，多行中文输入得到回显，codex 还完成了一次真实模型往返。加 `--no-model` 可跳过花 token 的那一步。
 
@@ -455,6 +485,14 @@ Codex 的接入端点。面板会列出当前生效的 `model`、`review_model`�
 `model_reasoning_effort`、`base_url` 和 `experimental_bearer_token`，并把
 `config.toml` 里以注释形式闲置的旧端点显示为可点击的备选胶囊；点击胶囊即可
 切回对应端点，也可以在输入框里手写新值后按“应用端点配置”。
+
+> [!WARNING]
+> 端点面板会读取并显示 `base_url`、`experimental_bearer_token` 等敏感字段。访问令牌输入框和
+> 已注释备选均以掩码显示，但页面内存和本机 `config.toml` 仍含真实值；不要把本机面板投屏、
+> 截图或把内容粘贴到公开渠道。也不要向公开
+> Pages 演示输入真实 token、base_url 或任何凭据：演示只修改此浏览器内的模拟状态，设置可能
+> 写入浏览器存储（token-like 字段在持久化前会被剔除，其他设置仍会保存），且不会连接本机服务。
+
 清空当前已有字段再应用，会移除该字段的活动赋值，并将旧值保留为注释备选；
 未改动字段不会随本次操作重写。接口用显式 `"value": null` 表示移除，空字符串
 与未知键会被拒绝。
@@ -663,20 +701,35 @@ npm install
 npm --workspace apps/web run dev
 ```
 
+`npm start` and `npm --workspace apps/web run dev` are different: `npm start`
+builds every workspace and starts the local CLI service, which serves the built
+WebUI and the real local API at `127.0.0.1:48920`. The web `dev` script only
+starts the Vite front-end dev server (default `http://127.0.0.1:4174`, proxying
+`/api` to `127.0.0.1:48920`); it starts no service, so run `npm start`
+separately for real data.
+
 The repository includes `.github/workflows/deploy-pages.yml`. In repository
 Settings > Pages > Build and deployment, set Source to **GitHub Actions** once.
-Pushes to `main`, `feature/continuation-watchdog`, or
-`feature/continuation-pages` then build and deploy the static demo. Demo mode
-uses local sample data and never connects to or injects input into local CLI
-processes.
+The workflow builds and deploys the static demo only when a push to `main`,
+`feature/continuation-watchdog`, or `feature/continuation-pages` changes
+`apps/web/**`, `apps/cli/**`, `scripts/verify/agent-windows-host.mjs`, the root
+`package.json`/`package-lock.json`, or the workflow file itself; other branches
+and unrelated file changes do not deploy, and `workflow_dispatch` can start it
+manually. Demo mode uses local sample data and never connects to or injects
+input into local CLI processes.
 
 The project-site URL is
 `https://dieWehmut.github.io/Selbstlauf/`. The Pages demo resets sample processes
 on reload and saves settings in this browser's local storage. Installation,
 startup, Hook, endpoint and upgrade buttons change demo state only; real local
-actions are available from the watchdog served on `127.0.0.1`. Pushes to `main`
-run `.github/workflows/deploy-pages.yml`, build the static demo, and publish it
-through GitHub Actions.
+actions are available from the watchdog served on `127.0.0.1`.
+
+> [!WARNING]
+> Never enter a real bearer token, `base_url`, or other credentials into the
+> public Pages demo. Demo settings are simulated and may be written to this
+> browser's local storage; token-like keys are stripped before persistence, but
+> other settings are still saved, and the page never talks to your local
+> service.
 
 `npm --workspace apps/web run test:pages` builds the production demo into
 `apps/web/dist-pages`, serves it under `/Selbstlauf/`, and verifies settings at

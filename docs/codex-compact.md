@@ -2,7 +2,9 @@
 
 Codex 默认只为 OpenAI 后端准备压缩。用第三方网关跑 Gemini、Claude、DeepSeek 时，
 上下文到顶后不会压缩，或者压缩直接报错。这个安装脚本把压缩切回 Codex 自己的
-**本地摘要**路径，任何模型都能压缩。
+**本地摘要**路径。该路径只要求模型能按普通对话完成摘要，不依赖 OpenAI 专有的 remote
+compaction 协议。已实测范围是 WSL 内 codex-cli 0.172.0 搭配 Gemini 类第三方网关；Claude、
+DeepSeek 等模型走同一路径，但未逐一单独验证，也不覆盖所有模型或网关。
 
 - Windows 一键安装：`install-codex-compact-windows.ps1`
 - Linux 一键安装：`install-codex-compact-root.sh`
@@ -44,8 +46,10 @@ Codex 按 **provider 名称**判断压缩策略。自定义 provider 的 `name` 
 remote_compaction = "unsupported"
 ```
 
-`unsupported` 让 Codex 放弃远程压缩，回到内置的本地摘要实现——它只依赖对话内容，
-与具体模型无关，所以 Gemini、Claude、DeepSeek 都能压缩。
+`unsupported` 让 Codex 放弃远程压缩，回到内置的本地摘要实现。它依赖的是模型能否按普通
+对话完成摘要，而不是 OpenAI 专有压缩协议。已实测范围是 WSL 内 codex-cli 0.172.0 搭配
+Gemini 类第三方网关；Claude、DeepSeek 等模型走同一路径，但未逐一单独验证，也不覆盖所有
+模型或网关。
 
 ### 2. 让自动压缩阈值真的可达
 
@@ -208,7 +212,7 @@ curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-c
 
 ## 顺带安装的插件（可选）
 
-脚本会尝试安装 [codex-context-handoff](https://github.com/Sunwaycoser/codex-context-handoff)：
+默认会尝试联网安装 [codex-context-handoff](https://github.com/Sunwaycoser/codex-context-handoff)：
 在上下文达到阈值时先生成交接文档，再归档旧会话，避免压缩后丢细节。
 
 这个插件默认会在 Windows 弹出一个系统消息框，脚本会把
@@ -352,7 +356,10 @@ python3 tests/test_codex_compact_config.py
 
 ## 数据安全
 
-- 改的是你自己的 `config.toml`，不联网、不改 provider 的 `base_url` 或密钥。
+- 配置核心只改你自己的 `config.toml`，自身不访问网络、不调用模型，也不改 provider 的 `base_url` 或密钥。
+- 默认一键安装器在配置成功后，会调用 `codex plugin marketplace add` / `codex plugin add`
+  联网（并经 git）安装第三方 `codex-context-handoff` 插件；加 `-SkipPlugin` / `--skip-plugin`
+  可完全跳过。插件安装失败不会回滚已生效的配置。
 - `apply` 在有改动且未使用 `--skip-validation` 时会先校验原配置。校验器明确判定原配置无效时，
   会在备份和写入前拒绝；校验不可用时继续。原配置通过而改后失败，或备份后的配置写入、改后校验、
   状态提交出现可捕获异常时，才会尝试从备份恢复。使用 `--skip-validation`、校验器不可用、恢复

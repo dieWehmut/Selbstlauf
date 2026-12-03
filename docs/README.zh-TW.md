@@ -21,6 +21,9 @@
 
 ---
 
+> [!WARNING]
+> 本頁內容已過期，可能與目前實作不符；請以[簡體中文 README](../README.md) 為準。
+
 ## 概覽
 
 `Selbstlauf`（原 `ai-cli-bypass`）為 Claude Code、Codex CLI 與 OpenCode 提供 Windows 一鍵安裝/解除安裝指令碼，並保留既有的 Linux root/sudo 環境指令碼。Windows 版本會安裝官方 npm 套件，在使用者目錄建立獨立 wrapper，自動注入略過核准參數，不會覆寫 npm 原有的 `.cmd` shim。
@@ -125,6 +128,19 @@ curl -L https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/reset-openco
 chmod +x reset-opencode.sh && ./reset-opencode.sh
 ```
 
+### WSL 快速入口
+
+在目標 WSL 發行版內按 Linux 方式安裝 CLI（root/sudo 繞過指令碼是另一條專用路徑，不是通用 WSL 套件管理器）：
+
+```bash
+wsl.exe --distribution Ubuntu-22.04 -- bash -lc 'npm i -g @openai/codex@latest && codex --version'
+```
+
+Windows 原生與每個 WSL 發行版是彼此獨立的環境：npm 全域 prefix、`CODEX_HOME` / `~/.codex`、
+認證、工作階段與設定都不共享，一邊安裝或登入不會出現在另一邊。本機 watchdog 預設只探索
+Windows 程序；要監控 WSL，需在設定中選擇恰好一個發行版（`wslDistribution`，預設空），且只
+涵蓋該發行版內的 CLI 及其產品資料，不聲稱 WSL 桌面 GUI。
+
 ## 運作方式
 
 Windows 入口指令碼會載入 `scripts/windows/AiCliBypass.ps1`，並執行下列操作：
@@ -183,11 +199,33 @@ and uninstall restores settings owned by this project unless you changed them.
 > Full Access disables normal approval and sandbox protections. Use it only in
 > an environment you fully trust.
 
+## Codex 非 GPT 模型壓縮
+
+Codex 預設只為 OpenAI 後端準備壓縮；用第三方閘道跑 Gemini、Claude、DeepSeek 時，上下文到頂後
+可能不壓縮或直接報錯。一鍵安裝會把壓縮切回 Codex 的本地摘要路徑。該路徑只要求模型能按普通
+對話完成摘要，不依賴 OpenAI 專有的 remote compaction 協議。已實測範圍是 WSL 內
+codex-cli 0.172.0 搭配 Gemini 類第三方閘道；Claude、DeepSeek 等模型走同一路徑，但未逐一
+單獨驗證，也不覆蓋所有模型或閘道。
+
+```powershell
+irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1 | iex
+```
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-root.sh | sh
+```
+
+配置核心只改 `config.toml`，自身不連網、不呼叫模型，也不改 provider 的 `base_url` 或密鑰。但預設一鍵
+安裝器在配置成功後，會呼叫 `codex plugin marketplace add` / `codex plugin add` 連網（並經
+git）安裝第三方 `codex-context-handoff` 外掛；加 `-SkipPlugin` / `--skip-plugin` 可完全跳過，
+外掛安裝失敗不會回滾已生效的配置。詳見 [Codex 非 GPT 模型壓縮文件](codex-compact.md)。
+
 ## Continuation Watchdog
 
-本機 watchdog 會分別監控同一使用者的 Claude/Codex 程序，等待設定的靜默
-時間後記錄決策；一般對話使用 `继续`，只有可恢復的 Codex Goal 才使用
-`/goal resume`。先在 WebUI 檢查傳輸能力，再關閉 Dry Run。
+本機 watchdog 會發現同一使用者的 Claude、Codex、DeepSeek Harness、Gemini CLI、Antigravity
+與 Cursor 程序。Gemini、Antigravity 與 Cursor 僅監控，不會自動續寫；其監控開關獨立於全域
+自動續寫開關。對支援寫入通道的工具，等待設定的靜默時間後記錄決策；一般對話使用 `继续`，
+只有可恢復的 Codex Goal 才使用 `/goal resume`。先在 WebUI 檢查程序與傳輸狀態，再關閉 Dry Run。
 
 ```powershell
 npm install
@@ -290,6 +328,15 @@ node .\scripts\verify\dsh-continuation.mjs     # harness 真的接受了一次�
 [verification/2026-09-17-live-monitoring.md](verification/2026-09-17-live-monitoring.md)
 與 [verification/2026-09-18-harness-continuation.md](verification/2026-09-18-harness-continuation.md)。
 
+### 手機遠端控制（Android）
+
+Android 客戶端見 [apps/mobile](../apps/mobile/README.md)。目前倉庫只提供 **Debug** APK
+（`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`），用於本機測試；發佈版需要
+自行產生並配置簽名，倉庫不提供已簽名安裝包。`minSdkVersion` 為 24（Android 7.0+）。Android
+原生端使用 Android Keystore 中的 AES 密鑰加密 bearer token，密文保存在應用私有偏好中；
+電腦位址與裝置名稱以一般偏好保存。
+瀏覽器預覽只在目前頁面記憶體保存 token，重新整理後需重新配對。
+
 ## 桌面應用與安裝程式
 
 Electron 桌面版把 watchdog 服務與 WebUI 放在同一個視窗，不需要再單獨執行
@@ -303,6 +350,11 @@ Electron 桌面版把 watchdog 服務與 WebUI 放在同一個視窗，不需要
 並以 `scripts/desktop/verify-installer.ps1` 驗收 x64 安裝程式（安裝完整性、捷徑、
 卸載登錄項目、內建服務健康檢查、WebUI 可存取、卸載乾淨）；tag 觸發時把安裝程式發佈到
 GitHub Release，否則保留為 workflow artifact。
+
+> [!WARNING]
+> 發佈的安裝程式**未簽名**（release 工作流明確關閉程式碼簽名），Windows SmartScreen 可能
+> 提示「未知發佈者」，請核對下載來源與校驗值。CI 只對 **x64** 安裝程式執行實際安裝／解除
+> 安裝驗收；**arm64** 僅完成封裝，未做安裝或執行驗收。
 
 驗收腳本還會啟動一個帶有受支援簽章的探針程序，要求**已安裝**的應用把它探索出來、
 標記為存活、並寫入 per-session 決策，之後才移除探針。只檢查健康檢查與 WebUI 並不足夠：
@@ -351,6 +403,14 @@ Codex 的接入端點。面板會列出目前生效的 `model`、`review_model`�
 `model_reasoning_effort`、`base_url` 與 `experimental_bearer_token`，並把
 `config.toml` 中以註解形式閒置的舊端點顯示為可點擊的備選膠囊；點擊膠囊即可
 切回對應端點，也可以在輸入框手寫新值後按「套用端點配置」。
+
+> [!WARNING]
+> 端點面板會讀取並顯示 `base_url`、`experimental_bearer_token` 等敏感欄位。存取權杖輸入框和
+> 已註解備選均以遮罩顯示，但頁面記憶體和本機 `config.toml` 仍含真實值；不要把本機面板投屏、
+> 截圖或把內容貼到公開渠道。也不要向公開
+> Pages 展示站輸入真實 token、base_url 或任何憑證：展示只修改此瀏覽器內的模擬狀態，設定可能
+> 寫入瀏覽器儲存（token-like 欄位在持久化前會被剔除，其他設定仍會保存），且不會連線本機服務。
+
 清空目前已有欄位再套用，會移除該欄位的活動賦值，並把舊值保留為註解備選；
 未修改欄位不會一起重寫。介面以明確的 `"value": null` 表示移除，空字串與
 未知鍵會被拒絕。
@@ -392,18 +452,26 @@ token 或路徑。Pages 展示站以記憶體樣本模擬相同按鈕，不會�
 
 ### 設定分區
 
-設定頁改用左側分類導覽取代原本的分區標籤列：頂端是「返回應用」與「搜尋設定」
+設定頁用**左側分類導覽**取代原本的分區標籤列：頂端是「返回應用」與「搜尋設定」
 （依名稱即時過濾分區），下方依「個人」與「整合」兩組列出全部分區。
 
-- **個人**：一般、通知、匯入、個人資料、外觀、家長控制、Trusted contact、語音、
-  設定、個人化、寵物、鍵盤快速鍵、使用情況與計費、帳戶。
-- **整合**：電腦操控、應用快照、外掛、瀏覽器。
+- **個人**：一般、外觀、通知、鍵盤快速鍵、個人資料、寵物。
+- **整合**：啟動與系統匣、續寫與程序、匯入歷史、電腦操控、外掛、瀏覽器、關於。
 
-其中「使用情況與計費」「帳戶」「應用快照」的數值都由目前工作階段與環境報告即時
-計算，不顯示任何佔位數字；「電腦操控」的「允許開啟執行位置」會真正停用程序表中
-對應的按鈕；「個人資料」的顯示名稱會出現在側欄品牌位置；「通知」的
-「保留最近事件筆數」會真正限制事件時間軸保留的筆數。啟用「家長控制」後，儲存
-設定需要再次輸入 PIN；該 PIN 僅在本機混淆儲存，不是安全邊界。
+**每個分區都改變應用真實會做的事**。先前有四個分區什麼都改變不了，已經刪除：
+
+| 已刪除的分區 | 為什麼刪除 |
+| --- | --- |
+| 家長控制 | 只用一個本機混淆的 PIN 擋住一個開關，**它從來不是安全邊界**（4-8 位數字可暴力破解，且任何人改 `localStorage` 即可繞過）。 |
+| 信任聯絡人 | 存一個姓名和電子郵件，**從來沒有傳送到任何地方**。 |
+| 語音 | 一個開關，背後**沒有任何實作**。 |
+| 使用統計 | 數的是螢幕上已經顯示的東西。 |
+
+「個人化」併入 **外觀**，「應用快照」刪除，「設定」改名為 **續寫與程序**，「帳戶」改名為
+**關於**。新的 **啟動與系統匣** 把開機自啟、關閉行為、首選終端從「電腦操控」移出。
+「關於」的數值由目前工作階段與環境報告即時算出；「電腦操控」的「允許開啟執行位置」會真正
+停用程序表中的對應按鈕；「個人資料」保存顯示名稱；「通知」的「保留最近事件筆數」會真正限制
+事件時間軸保留的筆數。
 
 ### 視窗標題列與系統匣
 
@@ -416,7 +484,7 @@ token 或路徑。Pages 展示站以記憶體樣本模擬相同按鈕，不會�
 
 - 左鍵點擊系統匣圖示：顯示並聚焦主視窗（最小化時先還原）。
 - 右鍵選單：開啟主介面、設定（直接進入設定頁）、開機自動啟動（核取方塊，
-  狀態取自服務端回報值）、關於 Selbstlauf（直接進入「帳戶」分區）、結束。
+  狀態取自服務端回報值）、關於 Selbstlauf（直接進入「關於」分區）、結束。
 
 在沒有系統匣的機器上視窗會正常關閉，避免程式變成既無視窗又無系統匣的隱藏
 行程。啟用「開機自動啟動」會在安裝目錄註冊目前使用者的登入工作。
@@ -443,12 +511,26 @@ npm install
 npm --workspace apps/web run dev
 ```
 
-`.github/workflows/deploy-pages.yml` 會在推送 `main` 時建置靜態展示並透過
-GitHub Actions 發佈；請先在儲存庫 Settings 將 Pages 來源設為 **GitHub Actions**。
-公開網址是 [https://dieWehmut.github.io/Selbstlauf/](https://dieWehmut.github.io/Selbstlauf/)。
+`npm start` 與 `npm --workspace apps/web run dev` 不同：前者建置所有 workspace 並啟動本機
+CLI 服務，由服務託管建置後的 WebUI 與真實本機 API；後者只啟動 Vite 前端開發伺服器（預設
+`http://127.0.0.1:4174`，把 `/api` 代理到 `127.0.0.1:48920`），不會啟動服務，需另開
+`npm start` 才有真實資料。
+
+`.github/workflows/deploy-pages.yml` 只在推送 `main`、`feature/continuation-watchdog` 或
+`feature/continuation-pages`，且變更 `apps/web/**`、`apps/cli/**`、
+`scripts/verify/agent-windows-host.mjs`、根目錄 `package.json`／`package-lock.json` 或工作流
+本身時建置並發佈；其他分支或無關檔案變更不會觸發，也可用 `workflow_dispatch` 手動執行。
+請先在儲存庫 Settings 將 Pages 來源設為 **GitHub Actions**。公開網址是
+[https://dieWehmut.github.io/Selbstlauf/](https://dieWehmut.github.io/Selbstlauf/)。
 Pages 在重新載入時重設範例程序，並將設定儲存在此瀏覽器的本機儲存空間。
-安裝、啟動項、Hook、端點及升級按鈕只改變展示狀態；實際操作只在
-`127.0.0.1` 的 watchdog 介面提供。
+安裝、啟動項、Hook、端點及升級按鈕只改變展示狀態；實際操作只在 `127.0.0.1` 的 watchdog
+介面提供。
+
+> [!WARNING]
+> 不要向公開 Pages 展示站輸入真實 token、base_url 或任何憑證。展示設定可能寫入此瀏覽器的
+> 本機儲存空間；token-like 欄位在持久化前會被剔除，但其他設定仍會保存，且頁面不會連線你的
+> 本機服務。
+
 `npm --workspace apps/web run test:pages` 會驗證 `/Selbstlauf/` 正式建置的
 桌面、平板、手機設定畫面及重新載入後的持久化；工作流程通過後才部署
 `apps/web/dist-pages`，桌面版仍使用 `apps/web/dist`。

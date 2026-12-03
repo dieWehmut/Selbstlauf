@@ -125,6 +125,24 @@ curl -L https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/reset-openco
 chmod +x reset-opencode.sh && ./reset-opencode.sh
 ```
 
+### WSL quick start
+
+Install the CLI inside the target WSL distribution as you would on Linux (the
+root/sudo bypass scripts are a separate workflow, not a general WSL package
+manager):
+
+```bash
+wsl.exe --distribution Ubuntu-22.04 -- bash -lc 'npm i -g @openai/codex@latest && codex --version'
+```
+
+Native Windows and each WSL distribution are separate environments: the npm
+global prefix, `CODEX_HOME` / `~/.codex`, authentication, sessions, and
+configuration are not shared, so installing or signing in on one side does not
+affect the other. The local watchdog discovers Windows processes by default; to
+monitor WSL, select exactly one distribution in Settings (`wslDistribution`,
+empty by default). That path covers CLI processes and their product data inside
+that distribution, not WSL desktop GUIs.
+
 ## How it works
 
 Each Windows entry point loads `scripts/windows/AiCliBypass.ps1`, which:
@@ -185,6 +203,34 @@ changed them after installation.
 > [!WARNING]
 > Full Access disables normal approval and sandbox protections. Use it only in
 > an environment you fully trust.
+
+## Codex non-GPT compaction
+
+Codex prepares compaction for OpenAI backends by default. With a third-party
+gateway serving Gemini, Claude, or DeepSeek, a long session may not compact or
+may fail outright. The one-command installer switches compaction back to Codex's
+local summarization path. That path only requires the model to summarize ordinary
+conversation; it does not use OpenAI's proprietary remote-compaction protocol.
+The tested range is codex-cli 0.172.0 inside WSL with a Gemini-class third-party
+gateway; Claude and DeepSeek use the same path but were not separately verified,
+and not every model or gateway is covered.
+
+```powershell
+irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1 | iex
+```
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-root.sh | sh
+```
+
+The configuration core changes only `config.toml`, does not access the network
+itself, does not call a model, and does not change a provider's `base_url` or
+keys. The default
+one-command installer does, however, run `codex plugin marketplace add` /
+`codex plugin add` afterwards, which uses the network and git to install the
+third-party `codex-context-handoff` plugin. Add `-SkipPlugin` / `--skip-plugin`
+to skip it entirely; a failed plugin install does not roll back the applied
+configuration. See [Codex non-GPT compaction](codex-compact.md).
 
 ## Continuation Watchdog
 
@@ -325,6 +371,17 @@ and then cancels the turn it started. Real runs are recorded in
 [verification/2026-09-17-live-monitoring.md](verification/2026-09-17-live-monitoring.md)
 and [verification/2026-09-18-harness-continuation.md](verification/2026-09-18-harness-continuation.md).
 
+### Mobile remote control (Android)
+
+The Android client lives in [apps/mobile](../apps/mobile/README.md). This
+repository ships only a **Debug** APK
+(`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`) for local
+testing; a release build must be signed by you, and no signed APK is distributed.
+`minSdkVersion` is 24 (Android 7.0+). The native app encrypts the bearer token with
+an AES key held in the Android Keystore and stores the ciphertext in private app
+preferences; computer addresses and device names stay in ordinary preferences. The browser preview keeps the token in page memory only,
+so a reload requires pairing again.
+
 ## Desktop App and Installer
 
 The Electron desktop shell hosts the watchdog service and the WebUI in one
@@ -342,6 +399,13 @@ the desktop shell, packages the x64 and arm64 setups, verifies the x64 setup wit
 entry, bundled service health, served WebUI, clean uninstall), and then publishes
 the installers to the GitHub release for a tagged run or keeps them as a workflow
 artifact otherwise.
+
+> [!WARNING]
+> The published installers are **unsigned** (the release workflow explicitly
+> disables code signing), so Windows SmartScreen may warn about an unknown
+> publisher; verify the download source and checksum. CI performs a real
+> install/uninstall acceptance only for the **x64** installer; **arm64** is
+> packaged but is not installed or run during verification.
 
 That verification also starts one process carrying a supported CLI signature and
 requires the *installed* app to discover it, mark it alive, and record a
@@ -402,6 +466,18 @@ Codex endpoint inside `CODEX_HOME/config.toml`. It lists the active `model`,
 `experimental_bearer_token` values, and shows every endpoint parked as a
 comment as a clickable chip; choose a chip to switch back, or edit a field and
 apply the panel to write a new value.
+
+> [!WARNING]
+> The endpoint panel reads and displays sensitive fields such as `base_url` and
+> `experimental_bearer_token`. The token input and commented alternatives are
+> masked, but the page memory and local `config.toml` still contain the real
+> values; do not screen-share, screenshot, or paste the panel into a public
+> channel. Never enter a real token, `base_url`, or any
+> credential into the public Pages demo: it only changes simulated state in this
+> browser, may save settings to browser storage (token-like keys are stripped
+> before persistence, other settings remain), and never connects to your local
+> service.
+
 Clear an existing field and apply to deactivate it while preserving its old
 assignment as a commented alternative. Only edited fields are sent; the API
 uses an explicit `"value": null` for removal and rejects empty strings or
@@ -527,13 +603,33 @@ npm install
 npm --workspace apps/web run dev
 ```
 
-The repository's `.github/workflows/deploy-pages.yml` builds the static demo on
-pushes to `main` and publishes it through GitHub Actions. Enable **GitHub
-Actions** as the Pages source once in repository Settings. The public project
-site is [https://dieWehmut.github.io/Selbstlauf/](https://dieWehmut.github.io/Selbstlauf/).
+`npm start` and `npm --workspace apps/web run dev` are not the same thing.
+`npm start` builds every workspace and starts the local CLI service, which
+serves the built WebUI and the real local API at `127.0.0.1:48920`. The web
+`dev` script only starts the Vite front-end dev server (default
+`http://127.0.0.1:4174`, proxying `/api` to `127.0.0.1:48920`); it starts no
+service, so run `npm start` separately for real data.
+
+The repository's `.github/workflows/deploy-pages.yml` builds and deploys the
+static demo only when a push to `main`, `feature/continuation-watchdog`, or
+`feature/continuation-pages` changes `apps/web/**`, `apps/cli/**`,
+`scripts/verify/agent-windows-host.mjs`, the root
+`package.json`/`package-lock.json`, or the workflow file itself; other branches
+and unrelated file changes do not deploy, and `workflow_dispatch` can start it
+manually. Enable **GitHub Actions** as the Pages source once in repository
+Settings. The public project site is
+[https://dieWehmut.github.io/Selbstlauf/](https://dieWehmut.github.io/Selbstlauf/).
 Pages resets sample processes on reload and saves settings in this browser's
 local storage. Installation, startup, Hook, endpoint and upgrade actions change
 demo state only; real actions are available from the localhost watchdog.
+
+> [!WARNING]
+> Never enter a real bearer token, `base_url`, or other credentials into the
+> public Pages demo. Demo settings are simulated and may be written to this
+> browser's local storage; token-like keys are stripped before persistence, but
+> other settings are still saved, and the page never talks to your local
+> service.
+
 `npm --workspace apps/web run test:pages` verifies the production demo at
 `/Selbstlauf/`, including responsive settings and persistence after reload, before
 the workflow deploys `apps/web/dist-pages`. The live desktop bundle uses

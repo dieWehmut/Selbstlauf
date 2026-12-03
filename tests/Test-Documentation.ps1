@@ -133,6 +133,10 @@ foreach ($readmePath in $script:Readmes) {
     Assert-Documentation ($readme.Contains('install-watchdog.ps1') -and $readme.Contains('uninstall-watchdog.ps1')) "Watchdog install/uninstall scripts are missing in $readmePath"
     Assert-Documentation ($readme -match '(?i)-Startup|启动|啟動') "Watchdog startup-task control is missing in $readmePath"
     Assert-Documentation ($readme -match '(?i)install-manifest\.json|ownership manifest|所有權 manifest|所有权 manifest') "Watchdog ownership boundary is missing in $readmePath"
+    Assert-Documentation ($readme.Contains('wslDistribution')) "WSL distribution separation is missing in $readmePath"
+    Assert-Documentation ($readme.Contains('minSdkVersion')) "Android minSdkVersion is missing in $readmePath"
+    Assert-Documentation ($readme.Contains('--skip-plugin') -and $readme.Contains('codex-context-handoff')) "The networked optional compaction plugin and skip switch are missing in $readmePath"
+    Assert-Documentation ($readme -match '未[签簽]名|unsigned') "The unsigned installer warning is missing in $readmePath"
     Assert-Documentation ($readme.Contains('/api/watchdog/start') -and $readme.Contains('/api/watchdog/stop') -and $readme.Contains('/api/uninstall')) "WebUI lifecycle routes are missing in $readmePath"
     $agentBadgeTarget = if ($readmePath -eq (Join-Path $script:RepositoryRoot 'README.md')) {
         'docs/implementation/agent-install-matrix.md'
@@ -152,11 +156,13 @@ foreach ($documentPath in $documentationPaths) {
 
 $compactDocumentation = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\codex-compact.md')
 Assert-Documentation ($compactDocumentation -match '(?m)^`revert`.*`codex-handoff\.json`.*`notify`.*`true`') 'The compact revert boundary and popup recovery are not documented on one line.'
+Assert-Documentation ($compactDocumentation.Contains('--skip-plugin') -and $compactDocumentation.Contains('codex-context-handoff')) 'The compact documentation does not disclose the networked optional plugin and its skip switch.'
 
 $agentInstallMatrix = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\implementation\agent-install-matrix.md')
 Assert-Documentation ($agentInstallMatrix.Contains('npm i -g @opencode/cli@latest')) 'The agent install matrix does not use the current OpenCode package.'
 Assert-Documentation ($agentInstallMatrix.Contains('opencode-ai')) 'The agent install matrix does not document legacy OpenCode package compatibility.'
 Assert-Documentation ($agentInstallMatrix -notmatch '(?i)npm\s+(?:i|install)\s+(?:-g|--global)\s+opencode-ai') 'The agent install matrix retains the obsolete OpenCode install command.'
+Assert-Documentation ($agentInstallMatrix.Contains('npm i -g openclaw@latest --allow-scripts=openclaw')) 'The agent install matrix does not use the current OpenClaw install command.'
 
 $agentRouterAudit = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\implementation\agentrouter-agents.md')
 Assert-Documentation ($agentRouterAudit.Contains('npm `@opencode/cli`') -and $agentRouterAudit.Contains('legacy `opencode-ai`')) 'The AgentRouter audit does not document current and legacy OpenCode packages.'
