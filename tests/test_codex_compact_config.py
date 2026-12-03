@@ -7,12 +7,14 @@ that make that safe rather than the exact strings it prints:
 * the capability line is declared for the provider the config actually uses,
 * comments, key order, CRLF, a UTF-8 BOM and a missing trailing newline survive,
 * a second run changes nothing and creates no extra backup,
+* a backup never follows a pre-existing symlink or overwrites its target,
 * revert restores the original bytes exactly,
 * a config that is not UTF-8, or has no provider, is refused instead of mangled.
 
 Run with:  python3 tests/test_codex_compact_config.py
 """
 
+import datetime
 import importlib.util
 import os
 import pathlib
@@ -88,6 +90,55 @@ class PatcherTestCase(unittest.TestCase):
 
     def text(self):
         return self.config.read_text(encoding="utf-8")
+
+
+class BackupTests(PatcherTestCase):
+    def test_existing_symlink_is_skipped_without_writing_its_target(self):
+        source_bytes = (
+            b'# backup bytes must match\n'
+            b'model_provider = "GW"\n'
+            b'model_context_window = 100000\n'
+        )
+        target_bytes = b"preexisting symlink target must not change\n"
+        self.config.write_bytes(source_bytes)
+        if os.name != "nt":
+            self.config.chmod(0o640)
+
+        target = self.root / "symlink-target"
+        target.write_bytes(target_bytes)
+        target_mode = stat.S_IMODE(os.stat(target).st_mode)
+        suffix = "20300102T030405Z"
+        collision = pathlib.Path("%s.test-backup-%s" % (self.config, suffix))
+        try:
+            collision.symlink_to(target)
+        except (NotImplementedError, OSError) as error:
+            self.skipTest("file symlinks are unavailable: %s" % error)
+
+        collision_mode = stat.S_IMODE(os.lstat(collision).st_mode)
+        frozen_time = datetime.datetime(2030, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+
+        class FrozenDateTime:
+            @classmethod
+            def now(cls, timezone):
+                self.assertIs(timezone, datetime.timezone.utc)
+                return frozen_time
+
+        with mock.patch.object(CORE_MODULE.datetime, "datetime", FrozenDateTime):
+            backup = pathlib.Path(CORE_MODULE.make_backup(str(self.config), label="test-backup"))
+
+        expected_backup = pathlib.Path("%s.test-backup-%s-2" % (self.config, suffix))
+        self.assertEqual(backup, expected_backup)
+        self.assertTrue(collision.is_symlink())
+        self.assertEqual(stat.S_IMODE(os.lstat(collision).st_mode), collision_mode)
+        self.assertEqual(target.read_bytes(), target_bytes)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), target_mode)
+        self.assertTrue(backup.is_file())
+        self.assertFalse(backup.is_symlink())
+        self.assertEqual(backup.read_bytes(), source_bytes)
+        self.assertEqual(
+            stat.S_IMODE(os.stat(backup).st_mode),
+            stat.S_IMODE(os.stat(self.config).st_mode),
+        )
 
 
 class ApplyTests(PatcherTestCase):
