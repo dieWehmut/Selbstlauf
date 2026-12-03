@@ -85,7 +85,7 @@ Assert-True ($skipExits -ge 2) "both skip paths exit 0 (found $skipExits)"
 # runner limit. Both jobs run npm installs and desktop builds, so keep the same reviewed budget.
 function Get-WorkflowJobBody {
     param([string]$Workflow, [string]$JobName)
-    $pattern = '(?ms)^  ' + [regex]::Escape($JobName) + ':\s*\r?\n(?<Body>.*?)(?=^  [^:\r\n]+:\s*(?:\r?\n|$)|\z)'
+    $pattern = '(?ms)^  ' + [regex]::Escape($JobName) + ':\s*\r?\n(?<Body>.*?)(?=^  [A-Za-z0-9_-]+:\s*(?:\r?\n|$)|\z)'
     $match = [regex]::Match($Workflow, $pattern)
     if (-not $match.Success) { return '' }
     return $match.Groups['Body'].Value
