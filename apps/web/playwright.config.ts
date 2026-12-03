@@ -15,8 +15,24 @@ import { defineConfig } from '@playwright/test';
  * kill the service; the app never made the request. Measured with the demo server: **0** API
  * requests (the only URLs containing `/api/` were Vite serving `src/api/*.ts` modules).
  */
-const demoURL = 'http://127.0.0.1:4174';
-const liveURL = 'http://127.0.0.1:4175';
+function readPort(variable: string, fallback: number) {
+  const value = process.env[variable]?.trim();
+  if (!value) return fallback;
+
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`${variable} must be an integer between 1 and 65535`);
+  }
+  return port;
+}
+
+const serverHost = process.env.PLAYWRIGHT_SERVER_HOST?.trim() || '127.0.0.1';
+const demoPort = readPort('PLAYWRIGHT_DEMO_PORT', 4174);
+const livePort = readPort('PLAYWRIGHT_LIVE_PORT', 4175);
+if (demoPort === livePort) throw new Error('Demo and live servers must use different ports');
+
+const demoURL = `http://${serverHost}:${demoPort}`;
+const liveURL = `http://${serverHost}:${livePort}`;
 
 /** Specs that need the real client, and so run on the live server. */
 const liveSpecs = /(service-outage|no-service|extreme-content|scale|monitor-tools)\.spec\.ts$/u;
@@ -41,15 +57,15 @@ export default defineConfig({
     ['html', { outputFolder: 'playwright-report', open: 'never' }],
   ],
   projects: [
-    { name: 'demo', testIgnore: liveSpecs, use: { baseURL: demoURL } },
-    { name: 'live-api', testMatch: liveSpecs, use: { baseURL: liveURL } },
+    { name: 'demo', testIgnore: liveSpecs, metadata: { liveURL }, use: { baseURL: demoURL } },
+    { name: 'live-api', testMatch: liveSpecs, metadata: { liveURL }, use: { baseURL: liveURL } },
   ],
   use: {
     trace: 'retain-on-failure',
   },
   webServer: [
     {
-      command: 'npm run dev -- --host 127.0.0.1 --port 4174',
+      command: `npm run dev -- --host ${serverHost} --port ${demoPort} --strictPort`,
       url: demoURL,
       reuseExistingServer: !process.env.CI,
       env: {
@@ -58,7 +74,7 @@ export default defineConfig({
       },
     },
     {
-      command: 'npm run dev -- --host 127.0.0.1 --port 4175',
+      command: `npm run dev -- --host ${serverHost} --port ${livePort} --strictPort`,
       url: liveURL,
       reuseExistingServer: !process.env.CI,
       env: liveEnv,

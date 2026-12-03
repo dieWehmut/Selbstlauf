@@ -1,9 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { resolve } from 'node:path';
-import { mkdir } from 'node:fs/promises';
 import { createStaticDemoApi } from '../../src/api/static-demo';
-
-const evidence = resolve(process.cwd(), '../../tmp/settings-verification-20261022/webui');
 
 async function openImport(page: Page) {
   await page.keyboard.press('Control+,');
@@ -27,7 +23,6 @@ async function settle(page: Page) {
 for (const theme of ['light', 'dark'] as const) {
   for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
     test(`imports JSON files, preserves filters on save, exports config, and applies pasted themes (${theme}, ${viewport.width})`, async ({ page }) => {
-      await mkdir(evidence, { recursive: true });
       await page.setViewportSize(viewport);
       await page.addInitScript((theme) => localStorage.setItem('watchdog-theme', theme), theme);
       await page.goto('/');
@@ -46,7 +41,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(page.getByRole('status').filter({ hasText: '已读取 saved-config.json' })).toBeVisible();
       await expect(page.getByLabel('JSON 文本')).toHaveValue(JSON.stringify(config));
       await settle(page);
-      await page.screenshot({ path: resolve(evidence, `01-import-${theme}-${viewport.width}-file.png`), fullPage: true });
+      await page.screenshot({ path: test.info().outputPath(`01-import-${theme}-${viewport.width}-file.png`), fullPage: true });
       await page.getByRole('button', { name: '导入文本', exact: true }).click();
       await expect(page.getByRole('status').filter({ hasText: '已导入配置' })).toBeVisible();
       if (await page.getByRole('button', { name: '打开菜单' }).isVisible()) {
@@ -57,14 +52,14 @@ for (const theme of ['light', 'dark'] as const) {
       await page.getByLabel('包含匹配').scrollIntoViewIfNeeded();
       await settle(page);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-      await page.screenshot({ path: resolve(evidence, `01-filters-${theme}-${viewport.width}.png`), animations: 'disabled' });
+      await page.screenshot({ path: test.info().outputPath(`01-filters-${theme}-${viewport.width}.png`), animations: 'disabled' });
       await page.getByRole('button', { name: '保存配置', exact: true }).click();
       await expect(page.getByRole('status').filter({ hasText: '配置已保存' })).toBeVisible();
       await openImport(page);
       const downloadPromise = page.waitForEvent('download');
       await page.getByRole('button', { name: '导出配置', exact: true }).click();
       const download = await downloadPromise;
-      const exportPath = resolve(evidence, `01-config-export-${theme}-${viewport.width}.json`);
+      const exportPath = test.info().outputPath(`01-config-export-${theme}-${viewport.width}.json`);
       await download.saveAs(exportPath);
       const { readFile } = await import('node:fs/promises');
       expect(JSON.parse(await readFile(exportPath, 'utf8'))).toMatchObject({
@@ -76,7 +71,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(page.getByRole('status').filter({ hasText: '已导入主题' })).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--accent'))).toBe('#ff8800');
       await settle(page);
-      await page.screenshot({ path: resolve(evidence, `01-import-${theme}-${viewport.width}-applied.png`), fullPage: true });
+      await page.screenshot({ path: test.info().outputPath(`01-import-${theme}-${viewport.width}-applied.png`), fullPage: true });
     });
   }
 }
@@ -106,17 +101,18 @@ test('a real HTTP configuration rejection is shown without claiming success and 
     }
   });
   await page.setViewportSize({ width: 1280, height: 900 });
-  // The suite starts both servers; this assertion specifically needs the bundle with the real API client.
-  await page.goto('http://127.0.0.1:4175');
+  const liveURL = test.info().project.metadata.liveURL;
+  if (typeof liveURL !== 'string') throw new Error('The live server URL is missing from the Playwright project metadata');
+  await page.goto(liveURL);
   await openImport(page);
   await page.getByLabel('JSON 文本').fill(JSON.stringify({ ...saved, pollIntervalMs: 1750 }));
   await page.getByRole('button', { name: '导入文本', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '导入失败：配置未写入磁盘' })).toBeVisible();
   await expect(page.getByText('已导入配置', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: resolve(evidence, '01-import-http-rejected.png'), fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('01-import-http-rejected.png'), fullPage: true });
   reject = false;
   await page.getByRole('button', { name: '导入文本', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '已导入配置' })).toBeVisible();
   expect(saved.pollIntervalMs).toBe(1750);
-  await page.screenshot({ path: resolve(evidence, '01-import-http-retried.png'), fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('01-import-http-retried.png'), fullPage: true });
 });
