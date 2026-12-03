@@ -64,7 +64,8 @@ class PatcherTestCase(unittest.TestCase):
 
     def write_config(self, text, name="config.toml"):
         target = self.root / name
-        target.write_text(text, encoding="utf-8", newline="")
+        with target.open("w", encoding="utf-8", newline="") as stream:
+            stream.write(text)
         return target
 
     def run_core(self, *arguments):
@@ -315,7 +316,8 @@ class ApplyTests(PatcherTestCase):
             with self.assertRaises(OSError):
                 document.write(str(self.config))
 
-        self.assertEqual(observed["mode"], 0o600)
+        if os.name != "nt":
+            self.assertEqual(observed["mode"], 0o600)
         self.assertFalse(list(self.root.glob(".codex-compact-config-*.tmp")))
 
     def test_invalid_original_config_is_refused_without_writing(self):
