@@ -262,18 +262,28 @@ function isElectronHelper(record: RawProcessRecord): boolean {
     /^--(?:type(?:=|$)|utility-sub-type(?:=|$)|crashpad-handler(?:=|$))/u.test(arg));
 }
 
-const ADDITIONAL_CLI_ENTRIES: readonly { tool: DiscoveredTool; names: readonly string[]; packageEntry?: RegExp }[] = [
+interface AdditionalCliEntry {
+  readonly tool: DiscoveredTool;
+  readonly names: readonly string[];
+  readonly packageEntry?: RegExp;
+  /** A short command name is only authoritative inside a known launcher directory. */
+  readonly launcherPath?: RegExp;
+}
+
+const ADDITIONAL_CLI_ENTRIES: readonly AdditionalCliEntry[] = [
   // npm 1.0.77 runs bin/grok through Node on Windows and installs a
-  // bin/grok-native target on Unix. Canonical native files are versioned.
-  { tool: 'grok', names: ['grok'], packageEntry: /(?:^|\/)@xai-official\/grok(?:-(?:linux|darwin|win32)-(?:arm64|x64))?\/bin\/grok(?:-native)?(?:\.exe)?$|(?:^|\/)grok-\d+\.\d+\.\d+(?:\.exe)?$/u },
+  // bin/grok-native target on Unix. Canonical native files are versioned under .grok/bin.
+  { tool: 'grok', names: ['grok'], packageEntry: /(?:^|\/)@xai-official\/grok(?:-(?:linux|darwin|win32)-(?:arm64|x64))?\/bin\/grok(?:-native)?(?:\.exe)?$|(?:^|\/)\.grok\/bin\/grok-\d+\.\d+\.\d+(?:\.exe)?$/u },
   { tool: 'opencode', names: ['opencode'], packageEntry: /(?:^|\/)(?:opencode-ai\/bin\/opencode(?:\.exe)?|opencode-(?:linux|darwin|windows)-[^/]+\/bin\/opencode(?:\.exe)?)$/u },
   { tool: 'qwen', names: ['qwen'], packageEntry: /(?:^|\/)@qwen-code\/qwen-code\/cli-entry\.js$/u },
   { tool: 'openclaw', names: ['openclaw'], packageEntry: /(?:^|\/)openclaw\/(?:openclaw\.mjs|dist\/index\.js)$/u },
   { tool: 'hermes', names: ['hermes'], packageEntry: /(?:^|\/)(?:hermes-agent\/hermes_cli\/main\.py|hermes_cli\/main\.py)$|^hermes_cli(?:\.main)?$/u },
-  { tool: 'pi', names: ['pi'], packageEntry: /(?:^|\/)@(?:mariozechner|earendil-works)\/pi-coding-agent\/dist\/(?:bundle\/)?cli\.js$/u },
+  { tool: 'pi', names: ['pi'], launcherPath: /(?:^|\/)(?:node_modules\/\.bin|appdata\/roaming\/npm|program files(?: \(x86\))?\/nodejs|usr\/local\/bin|usr\/bin|\.local\/bin|opt\/homebrew\/bin)\/pi(?:\.(?:exe|cmd|ps1))?$/u,
+    packageEntry: /(?:^|\/)@(?:mariozechner|earendil-works)\/pi-coding-agent\/dist\/(?:bundle\/)?cli\.js$/u },
   { tool: 'crush', names: ['crush'], packageEntry: /(?:^|\/)@charmland\/crush\/run-crush\.js$/u },
   { tool: 'cline', names: ['cline'], packageEntry: /(?:^|\/)(?:cline\/bin\/\.?cline|@cline\/cli-(?:linux|darwin|windows)-[^/]+\/bin\/cline)(?:\.exe)?$/u },
-  { tool: 'kilo', names: ['kilo', 'kilocode'], packageEntry: /(?:^|\/)@kilocode\/cli(?:-(?:linux|darwin|windows)-[^/]+)?\/bin\/\.?kilo(?:\.exe)?$/u },
+  { tool: 'kilo', names: ['kilo', 'kilocode'], launcherPath: /(?:^|\/)(?:node_modules\/\.bin|appdata\/roaming\/npm|program files(?: \(x86\))?\/nodejs|usr\/local\/bin|usr\/bin|\.local\/bin|opt\/homebrew\/bin)\/(?:kilo|kilocode)(?:\.(?:exe|cmd|ps1))?$/u,
+    packageEntry: /(?:^|\/)@kilocode\/cli(?:-(?:linux|darwin|windows)-[^/]+)?\/bin\/\.?kilo(?:\.exe)?$/u },
 ];
 
 const ADDITIONAL_DESKTOP_NAMES: readonly { tool: DiscoveredTool; names: readonly string[] }[] = [
@@ -292,19 +302,25 @@ function launcherName(value: string | null): string {
 
 /** Claude Desktop and the CLI share an image name; its install directory distinguishes them. */
 function claudeDesktop(record: RawProcessRecord): boolean {
-  if (launcherName(record.executablePath ?? record.name) !== 'claude') return false;
-  const parts = pathParts(record.executablePath ?? commandArguments(record.commandLine, record.arguments)[0] ?? null);
+  const executable = record.executablePath ?? commandArguments(record.commandLine, record.arguments)[0] ?? record.name;
+  if (launcherName(executable) !== 'claude') return false;
+  const parts = pathParts(executable);
   return parts.includes('anthropicclaude') || parts.includes('claude.app') ||
-    parts.some(part => /^anthropic\.claude_[^/]+$/u.test(part));
+    parts.some(part => /^anthropic\.claude_[^/]+$/u.test(part)) ||
+    (basename(executable) === 'claude.exe' && parts.at(-2) === 'claude');
 }
 
 function additionalProcessTool(record: RawProcessRecord, entry: string | null, electronEntry: string | null): DiscoveredTool | null {
   const candidates = [launcherName(processImage(record))];
   const scriptName = launcherName(entry);
+  const launcher = pathParts(processImage(record)).join('/');
   const script = pathParts(entry).join('/');
   for (const preset of ADDITIONAL_CLI_ENTRIES) {
-    if (candidates.some(name => preset.names.includes(name)) || preset.names.includes(scriptName) ||
-      preset.packageEntry?.test(script) || preset.packageEntry?.test(pathParts(record.executablePath).join('/'))) return preset.tool;
+    const nameMatched = candidates.some(name => preset.names.includes(name)) || preset.names.includes(scriptName);
+    const launcherAllowed = preset.launcherPath === undefined ||
+      preset.launcherPath.test(launcher) || preset.launcherPath.test(script);
+    if ((nameMatched && launcherAllowed) || preset.packageEntry?.test(script) ||
+      preset.packageEntry?.test(pathParts(record.executablePath).join('/'))) return preset.tool;
   }
   // VS Code extension hosts have no per-extension process identity. Only an
   // independently executed entry inside the official Roo installation qualifies.

@@ -40,7 +40,8 @@ test('Grok native npm targets and canonical versioned binaries have precise proc
       executablePath, name: executablePath.split('/').at(-1)!,
     })), 'grok', executablePath);
   }
-  for (const executablePath of ['/tools/grok-pager', '/tools/grok-native', '/tools/grok-1.0.77-helper',
+  for (const executablePath of ['/tools/grok-pager', '/tools/grok-native', '/tools/grok-1.0.77',
+    'C:/Tools/grok-1.0.77.exe', '/tools/grok-1.0.77-helper',
     '/npm/node_modules/prefix@xai-official/grok/bin/grok-native']) {
     assert.equal(detectProcessTool(processRecord(executablePath, { executablePath })), null, executablePath);
   }
@@ -82,8 +83,22 @@ test('AgentRouter CLIs require an executed official entry rather than prompt men
 });
 
 test('native agents and desktop roots are distinct, while Electron workers and shared extension hosts stay neutral', () => {
-  for (const name of ['opencode', 'qwen', 'openclaw', 'hermes', 'pi', 'crush', 'cline', 'kilo']) {
+  for (const name of ['opencode', 'qwen', 'openclaw', 'hermes', 'crush', 'cline']) {
     assert.equal(detectProcessTool(processRecord(name, { name: `${name}.exe`, executablePath: `C:/tools/${name}.exe` })), name);
+  }
+  for (const name of ['pi', 'kilo']) {
+    assert.equal(detectProcessTool(processRecord(name, { name: `${name}.exe`, executablePath: `C:/tools/${name}.exe` })), null,
+      `${name} needs a package or known launcher directory`);
+  }
+  for (const [tool, executablePath] of [
+    ['pi', '/home/u/.local/bin/pi'],
+    ['pi', 'C:/Users/u/AppData/Roaming/npm/pi.cmd'],
+    ['kilo', '/usr/local/bin/kilo'],
+    ['kilo', 'C:/Program Files/nodejs/kilocode.ps1'],
+  ] as const) {
+    assert.equal(detectProcessTool(processRecord(executablePath, {
+      name: executablePath.split('/').at(-1)!, executablePath,
+    })), tool, executablePath);
   }
   for (const [tool, cached] of [['cline', '/npm/node_modules/cline/bin/.cline'], ['kilo', '/npm/node_modules/@kilocode/cli/bin/.kilo']] as const) {
     assert.equal(detectProcessTool(processRecord(cached, { name: `.${tool}`, executablePath: cached })), tool, 'publisher wrappers may run a cached native image');
@@ -104,6 +119,10 @@ test('native agents and desktop roots are distinct, while Electron workers and s
     name: 'Claude.exe', executablePath: 'C:/Users/u/AppData/Local/AnthropicClaude/Claude.exe' });
   assert.equal(detectProcessTool(desktop), 'claude-app');
   assert.equal(detectProcessTool({ ...desktop, commandLine: `${desktop.commandLine} --type=utility` }), null);
+  const ordinaryDesktop = processRecord('"C:/Program Files/Claude/Claude.exe"', {
+    name: 'Claude.exe', executablePath: 'C:/Program Files/Claude/Claude.exe' });
+  assert.equal(detectProcessTool(ordinaryDesktop), 'claude-app');
+  assert.equal(groupProcesses([ordinaryDesktop], { sameUserOnly: false })[0]?.processKind, 'desktop');
   assert.equal(detectProcessTool(processRecord('Claude.exe', { name: 'Claude.exe', executablePath: 'C:/npm/claude.exe' })), 'claude');
   const nativeCli = '/home/han/.local/share/claude/versions/2.1.278/claude';
   assert.equal(detectProcessTool(processRecord(nativeCli, { name: 'claude', executablePath: nativeCli })), 'claude', 'the native CLI install is distinct from Claude Desktop');
