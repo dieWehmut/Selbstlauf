@@ -200,7 +200,7 @@ Codex 按 provider 名称决定压缩方式：自定义 provider 的 `name` 写�
 普通 message 项，于是报 `remote compaction v2 expected exactly one compaction output item,
 got 0 from 1 output items`，Gemini、Claude、DeepSeek 这类模型永远压缩不了。
 
-一键安装会把压缩切回本地摘要路径（任何模型都能压缩），并把不可达的自动压缩阀值
+一键安装会把压缩切回本地摘要路径（任何模型都能压缩），并把不可达的自动压缩阈值
 下调到窗口的 90%：
 
 ```powershell
@@ -213,16 +213,31 @@ irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-co
 curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-root.sh | sh
 ```
 
-Windows 这条命令全程在内存与子进程中执行：它**不会**把 `.ps1` 写到磁盘，也不按路径加载脚本，
-所以在默认的 `Restricted` 执行策略下同样可用，不会出现
-`因为在此系统上禁止运行脚本`。已经 clone 了仓库时，也可以走文件方式：
+Windows 入口脚本**不会**把临时 `.ps1` 写到磁盘，也不按路径加载脚本，所以在默认的
+`Restricted` 执行策略下同样可用，不会出现 `因为在此系统上禁止运行脚本`。远端分支仍会把共享的
+Python 核心临时下载到 `%TEMP%\codex-compact-core-*.py`；正常结束或捕获到异常时会尝试删除，
+强制终止、写入中途失败或删除失败时可能残留。存在改动时，非 dry-run `apply` 会修改
+`config.toml`、创建备份和状态文件；压缩核心成功返回后，它还会尝试安装可选插件（`-SkipPlugin`
+可跳过，插件安装失败不会回滚配置）。已经 clone 了仓库时，也可以走文件方式：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-codex-compact-windows.ps1 -DryRun
 ```
 
-撤销用 `-Revert` / `--revert`，只打印改动用 `-DryRun` / `--dry-run`。脚本会先备份
-`config.toml`，改动后校验，失败自动还原。详见
+撤销用 `-Revert` / `--revert`，只打印改动用 `-DryRun` / `--dry-run`。远端命令需要传参数时使用：
+
+```powershell
+& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1'))) -Revert -DryRun
+```
+
+`apply` 在未指定 `-SkipValidation` 且校验器可用时，会先拒绝已明确无效的原配置，再生成逐字节
+备份并原子替换；改后文件无效时会尝试从备份恢复。配置或状态提交抛出可捕获异常时也会尝试恢复；
+恢复复制本身失败或进程中断时不能保证完整恢复。指定 `-SkipValidation`，或 TOML 解析器和 Codex
+自检都不可用时，不会有校验结果阻止写入。
+
+`revert` 依据状态文件精确撤销，不创建新备份，也不校验结果或回滚失败。它先原子替换配置，再删除
+状态文件；所以状态删除失败时，配置已经撤销但仍可能留下旧状态。单个文件替换是原子的，配置与
+状态之间没有跨文件事务。进程被强制终止时可能留下不一致状态，应依据输出和备份人工检查。详见
 [Codex 非 GPT 模型压缩文档](docs/codex-compact.md)。
 
 ## Continuation Watchdog

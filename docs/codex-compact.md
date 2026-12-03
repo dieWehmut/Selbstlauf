@@ -66,8 +66,11 @@ model_auto_compact_token_limit = 230400   # 窗口 × 0.9
 irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1 | iex
 ```
 
-这条命令全程在内存与子进程中执行：下载到的实现会以 base64 通过 stdin 交给一个子 PowerShell
-进程（`-Command -`），既不写出临时 `.ps1`，也不按路径加载脚本，因此不受 PowerShell 执行策略影响。
+下载到的入口实现会以 base64 通过 stdin 交给一个子 PowerShell 进程（`-Command -`），既不写出
+临时 `.ps1`，也不按路径加载脚本，因此不受 PowerShell 执行策略影响。远端分支仍会把共享的 Python
+核心临时写到 `%TEMP%\codex-compact-core-*.py`；正常结束或捕获到异常时会在 `finally` 中尝试删除，
+强制终止、写入中途失败或删除失败时可能残留。默认的非 dry-run `apply` 还会写配置、备份和状态，
+并尝试安装可选插件；`-SkipPlugin` 可跳过，插件安装失败不会回滚配置。`revert` 不安装插件。
 
 已经 clone 了仓库时，也可以直接以文件方式运行：
 
@@ -80,8 +83,7 @@ powershell -ExecutionPolicy Bypass -File .\install-codex-compact-windows.ps1 -Dr
 执行策略（Windows 客户端默认 `Restricted`）只约束**按路径加载并执行 `.ps1` 文件**的情形，
 例如 `& .\install-codex-compact-windows.ps1` 或双击运行。
 
-上面的 `irm ... | iex` 一键命令把下载到的内容直接交给 `iex` 在内存中执行，不写文件、
-不按路径加载，所以不会触发这个拦截。
+上面的 `irm ... | iex` 一键命令不写临时 `.ps1`，也不按路径加载入口脚本，所以不会触发这个拦截。
 
 如果确实需要以文件方式运行，显式绕过执行策略：
 
@@ -131,13 +133,13 @@ bash scripts/install/linux/install-codex-compact-root.sh
 
 | Windows | Linux | 说明 |
 |---|---|---|
-| `-DryRun` | `--dry-run` | 只打印 diff，不写文件 |
+| `-DryRun` | `--dry-run` | 只打印 diff，不创建备份，也不改配置/状态/插件；远端入口仍会短暂写删入口或 Python 核心 |
 | `-Revert` | `--revert` | 精确撤销上次写入的行 |
 | `-LimitRatio 0.75` | `--limit-ratio 0.75` | 阈值改为窗口的 75%（允许 0.5–1.0） |
 | `-NoAutoLimit` | `--no-auto-limit` | 只加 capability，不动阈值 |
 | `-Config PATH` | `--config PATH` | 指定其它 `config.toml` |
 | `-SkipPlugin` | `--skip-plugin` | 不安装 `codex-context-handoff` 插件 |
-| `-SkipValidation` | `--skip-validation` | 不校验改后的文件 |
+| `-SkipValidation` | `--skip-validation` | 跳过写前和写后校验；TOML 解析器和 Codex 自检都不可用时校验也会被跳过 |
 
 不带参数的重复执行是幂等的：第二次会打印 `nothing to change`，也不会产生新的备份。
 
@@ -168,19 +170,29 @@ bash scripts/install/linux/install-codex-compact-root.sh
    不凭空造 provider。
 2. 逐行编辑，不做 TOML 反序列化重写，所以注释、空行、CRLF、UTF-8 BOM、
    末尾有无换行都不变。
-3. 写入前先做时间戳备份，写完再校验；校验失败会自动把原文件还原。
+3. `apply` 先校验原文件（除非指定 `-SkipValidation`）。原文件被明确判定无效时，会在创建备份和
+   写入前直接拒绝；校验器不可用则继续。备份和写入后，只有原文件通过且改后文件失败时，校验失败
+   本身才会触发恢复。配置或状态提交抛出可捕获异常时也会尝试恢复；恢复复制失败时备份仍保留，
+   供人工处理。TOML 解析器和 Codex 自检都不可用时，没有校验结果可用来阻止写入。
 
 ## 备份、状态与回滚
 
 | 文件 | 作用 |
 |---|---|
-| `config.toml.bak-compact-<UTC 时间>` | 改动前的逐字节备份 |
+| `config.toml.bak-compact-<UTC 时间>` | `apply` 改动前的逐字节备份 |
 | `.codex-compact-state.json` | 记录本次插入了哪几行，`revert` 靠它精确还原 |
+
+存在改动时，`apply` 先校验原配置（除非指定 `--skip-validation`），再按“创建备份、原子替换配置、
+可选的改后校验、原子替换状态”的顺序持久化。备份创建后，配置写入、改后校验或状态提交出现可
+捕获异常时，会尝试把备份复制回配置；恢复复制失败或恢复期间进程终止时不保证恢复完整。`revert`
+的顺序是原子替换配置、删除状态；它不创建新备份、不校验结果，也不在失败后自动回滚，状态删除
+失败会留下“配置已撤销、旧状态仍在”的组合。单次替换是原子的，但 `apply` 和 `revert` 都不是
+跨配置和状态的抗崩溃事务；强制终止可能分别留下“配置已改、状态未提交”或“配置已撤销、状态未删除”。
 
 ```powershell
 # Windows
 irm https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1 | iex
-# 需要带 -Revert / -DryRun 等参数时用脚本块形式（同样不落盘、不受执行策略影响）：
+# 需要带 -Revert / -DryRun 等参数时用脚本块形式（不写临时 .ps1，也不受执行策略影响）：
 & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-codex-compact-windows.ps1'))) -Revert
 ```
 
@@ -190,7 +202,9 @@ curl -fsSL https://raw.githubusercontent.com/dieWehmut/Selbstlauf/main/install-c
 ```
 
 `revert` 只撤销自己写过的那几行：如果某行你后来手工改过，它会被跳过并提示，
-而不是盖上你的修改。没有状态文件时 `revert` 会明确报错，不会误删配置。备份文件与插件注册的 `[marketplaces.*]` 不属于这次补丁，`revert` 不会动它们。
+而不是盖上你的修改。没有状态文件时 `revert` 会明确报错，不会误删配置。`revert` 不创建新备份，
+也不校验结果或回滚失败；它先替换配置、再删除状态，删除失败时配置已撤销而旧状态仍可能留下。
+已有备份文件与插件注册的 `[marketplaces.*]` 不属于这次补丁，`revert` 不会动它们。
 
 ## 顺带安装的插件（可选）
 
@@ -339,5 +353,10 @@ python3 tests/test_codex_compact_config.py
 ## 数据安全
 
 - 改的是你自己的 `config.toml`，不联网、不改 provider 的 `base_url` 或密钥。
-- 所有写入都先备份，校验失败自动还原。
+- `apply` 在有改动且未使用 `--skip-validation` 时会先校验原配置。校验器明确判定原配置无效时，
+  会在备份和写入前拒绝；校验不可用时继续。原配置通过而改后失败，或备份后的配置写入、改后校验、
+  状态提交出现可捕获异常时，才会尝试从备份恢复。使用 `--skip-validation`、校验器不可用、恢复
+  复制失败或进程中断时，不保证自动还原；备份仍会保留供人工检查。
+- `revert` 不创建新备份、不校验结果，也不在失败后自动恢复；它先替换配置、再删除状态，状态删除
+  失败时配置已经撤销而旧状态仍可能留下。
 - `codex_compact_config.py` 只用 Python 标准库，不装第三方包。
