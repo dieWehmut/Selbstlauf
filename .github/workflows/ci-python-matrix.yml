@@ -1,0 +1,86 @@
+name: CI Python matrix
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ci-python-matrix.yml'
+      - 'install-codex-compact-root.sh'
+      - 'scripts/install/codex_compact_config.py'
+      - 'scripts/install/linux/**'
+      - 'tests/test_codex_compact_config.py'
+      - 'tests/test_linux_compact_behavior.sh'
+      - 'tests/test_linux_compact_sudo.sh'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/ci-python-matrix.yml'
+      - 'install-codex-compact-root.sh'
+      - 'scripts/install/codex_compact_config.py'
+      - 'scripts/install/linux/**'
+      - 'tests/test_codex_compact_config.py'
+      - 'tests/test_linux_compact_behavior.sh'
+      - 'tests/test_linux_compact_sudo.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-python-matrix-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-config:
+    name: Python config (${{ matrix.python-version }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - '3.8'
+          - '3.10'
+          - '3.14'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Confirm interpreter
+        run: python --version
+
+      - name: Test compact config
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          TMPDIR: ${{ runner.temp }}
+        run: python tests/test_codex_compact_config.py
+
+  linux-scripts:
+    name: Linux installer scripts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Test installer behavior
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          TMPDIR: ${{ runner.temp }}
+        run: bash tests/test_linux_compact_behavior.sh
+
+      - name: Test sudo and path isolation
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          TMPDIR: ${{ runner.temp }}
+        run: bash tests/test_linux_compact_sudo.sh
