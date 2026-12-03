@@ -30,7 +30,7 @@ public class NativeBridgeTest {
     private static final String OTHER_KEY = "native-qa-other-device";
     private static final String TOKEN = "native-qa-only-token-not-a-real-credential";
     private static final long UI_WAIT_MS = 60000;
-    private static final long SCRIPT_TIMEOUT_MS = 60000;
+    private static final long DEFAULT_SCRIPT_TIMEOUT_MS = 10000;
 
     @Test
     public void themeChangesAllSurfacesAndSurvivesActivityRecreation() throws Exception {
@@ -245,6 +245,19 @@ public class NativeBridgeTest {
         throw new AssertionError("Native bridge call timed out");
     }
 
+    private long scriptTimeoutMs() {
+        String configured = InstrumentationRegistry.getArguments().getString("script_timeout_ms");
+        if (configured == null || configured.trim().isEmpty()) return DEFAULT_SCRIPT_TIMEOUT_MS;
+        try {
+            long timeout = Long.parseLong(configured);
+            if (timeout < 1000 || timeout > 120000) throw new NumberFormatException();
+            return timeout;
+        }
+        catch (NumberFormatException error) {
+            throw new IllegalArgumentException("script_timeout_ms must be between 1000 and 120000", error);
+        }
+    }
+
     private String evaluate(ActivityScenario<MainActivity> app, String script) throws Exception {
         assertNotEquals("Activity was destroyed while evaluating: " + script, Lifecycle.State.DESTROYED, app.getState());
         CountDownLatch completed = new CountDownLatch(1);
@@ -253,7 +266,7 @@ public class NativeBridgeTest {
             result.set(value);
             completed.countDown();
         }));
-        assertTrue("WebView JavaScript timed out", completed.await(SCRIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
+        assertTrue("WebView JavaScript timed out", completed.await(scriptTimeoutMs(), TimeUnit.MILLISECONDS));
         return result.get();
     }
 }

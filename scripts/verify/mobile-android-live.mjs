@@ -62,8 +62,11 @@ try {
   // Instrumentation runs are repeatable: credentials, pairing and active-window state
   // from a prior journey must not decide whether the next journey can connect.
   await adb('shell', 'pm', 'clear', 'de.diewehmut.selbstlauf');
+  const scriptTimeout = process.env.SELBSTLAUF_ANDROID_SCRIPT_TIMEOUT_MS?.trim();
+  const timeoutArguments = scriptTimeout ? ['-e', 'script_timeout_ms', scriptTimeout] : [];
   const log = await adb('shell', 'am', 'instrument', '-w',
     '-e', 'class', 'de.diewehmut.selbstlauf.NativeBridgeTest',
+    ...timeoutArguments,
     '-e', 'gateway', `http://127.0.0.1:${remotePort}`,
     '-e', 'code', service.remoteGateway.pairingCode().code,
     'de.diewehmut.selbstlauf.test/androidx.test.runner.AndroidJUnitRunner');
