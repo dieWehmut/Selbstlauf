@@ -136,7 +136,7 @@ foreach ($readmePath in $script:Readmes) {
     Assert-Documentation ($readme.Contains('wslDistribution')) "WSL distribution separation is missing in $readmePath"
     Assert-Documentation ($readme.Contains('minSdkVersion')) "Android minSdkVersion is missing in $readmePath"
     Assert-Documentation ($readme.Contains('--skip-plugin') -and $readme.Contains('codex-context-handoff')) "The networked optional compaction plugin and skip switch are missing in $readmePath"
-    Assert-Documentation ($readme -match '未[签簽]名|unsigned') "The unsigned installer warning is missing in $readmePath"
+    Assert-Documentation ($readme -match '(?i)SmartScreen|unsigned|not signed') "The unsigned installer warning is missing in $readmePath"
     Assert-Documentation ($readme.Contains('/api/watchdog/start') -and $readme.Contains('/api/watchdog/stop') -and $readme.Contains('/api/uninstall')) "WebUI lifecycle routes are missing in $readmePath"
     $agentBadgeTarget = if ($readmePath -eq (Join-Path $script:RepositoryRoot 'README.md')) {
         'docs/implementation/agent-install-matrix.md'
