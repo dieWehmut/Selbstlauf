@@ -1,0 +1,36 @@
+name: Windows PowerShell scripts
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-scripts:
+    name: Native Windows PowerShell 5.1
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Assert Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+            throw "Expected Windows PowerShell 5.1 Desktop; got $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))."
+          }
+
+      - name: Run the full Windows script suite
+        shell: powershell
+        run: .\tests\Test-WindowsScripts.ps1
