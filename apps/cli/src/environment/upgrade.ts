@@ -56,18 +56,21 @@ export function installArguments(entry: AgentCatalogEntry, npmVersion?: string):
     || entry.installArgs.some((argument) => !['--ignore-scripts', '--allow-scripts=openclaw'].includes(argument))) {
     throw new TypeError(`catalog entry is not an npm installer: ${entry.id}`);
   }
-  const installArgs = entry.installArgs.filter((argument) => argument !== '--allow-scripts=openclaw' || supportsNpmScriptAllowlist(npmVersion));
+  const installArgs = entry.installArgs.filter((argument) => {
+    if (argument !== '--allow-scripts=openclaw' || npmVersion === undefined) return true;
+    const version = parseNpmVersion(npmVersion);
+    if (version === null) throw new TypeError('npm returned an invalid version');
+    return version.major > 11 || (version.major === 11 && version.minor >= 16);
+  });
   return ['i', '-g', `${entry.packageName}@latest`, ...installArgs];
 }
 
-function supportsNpmScriptAllowlist(version: string | undefined): boolean {
-  // A missing version is used only for display text. Executed installs always read it first.
-  if (version === undefined) return true;
+function parseNpmVersion(version: string): { readonly major: number; readonly minor: number } | null {
   const match = /^v?(\d+)\.(\d+)(?:\.|$)/u.exec(version.trim());
-  if (match === null) return false;
+  if (match === null) return null;
   const major = Number(match[1]);
   const minor = Number(match[2]);
-  return major > 11 || (major === 11 && minor >= 16);
+  return Number.isSafeInteger(major) && Number.isSafeInteger(minor) ? { major, minor } : null;
 }
 
 export class ToolUpgrader {

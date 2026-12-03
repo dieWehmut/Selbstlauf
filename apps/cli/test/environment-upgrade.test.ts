@@ -90,6 +90,20 @@ test('fails OpenClaw when the npm version cannot be established', async () => {
   assert.equal(ran, false);
 });
 
+test('fails OpenClaw closed when npm returns an empty or malformed version', async () => {
+  for (const version of ['', '   ', 'not-a-version', '11', '11.x']) {
+    let ran = false;
+    const upgrader = new ToolUpgrader({
+      runNpm: async () => { ran = true; return 'ok'; },
+      readNpmVersion: async () => version,
+    });
+    const result = await upgrader.upgrade('openclaw');
+    assert.equal(result.ok, false, version);
+    assert.match(result.error ?? '', /invalid version/u, version);
+    assert.equal(ran, false, version);
+  }
+});
+
 test('reports a failed install without throwing', async () => {
   const upgrader = new ToolUpgrader({
     runNpm: async () => {
