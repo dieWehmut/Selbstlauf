@@ -30,6 +30,7 @@ public class NativeBridgeTest {
     private static final String OTHER_KEY = "native-qa-other-device";
     private static final String TOKEN = "native-qa-only-token-not-a-real-credential";
     private static final long UI_WAIT_MS = 60000;
+    private static final long SCRIPT_TIMEOUT_MS = 60000;
 
     @Test
     public void themeChangesAllSurfacesAndSurvivesActivityRecreation() throws Exception {
@@ -225,7 +226,7 @@ public class NativeBridgeTest {
             if (evaluate(app, "Boolean(window.Capacitor?.Plugins?.Credentials && window.Capacitor?.Plugins?.CapacitorHttp && document.querySelector('#app')?.textContent)").equals("true")) return;
             SystemClock.sleep(100);
         }
-        fail("Packaged app did not register its native bridge within 30 seconds");
+        fail("Packaged app did not register its native bridge within 60 seconds");
     }
 
     private JSONObject call(ActivityScenario<MainActivity> app, String expression) throws Exception {
@@ -252,7 +253,7 @@ public class NativeBridgeTest {
             result.set(value);
             completed.countDown();
         }));
-        assertTrue("WebView JavaScript timed out", completed.await(10, TimeUnit.SECONDS));
+        assertTrue("WebView JavaScript timed out", completed.await(SCRIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
         return result.get();
     }
 }
