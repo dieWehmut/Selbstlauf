@@ -17,7 +17,8 @@ $script:LinuxScripts = @(
     'install-codex-root.sh', 'reset-codex.sh',
     'install-opencode-root.sh', 'reset-opencode.sh'
 )
-$script:Packages = @('@anthropic-ai/claude-code', '@openai/codex', 'opencode-ai')
+$script:Packages = @('@anthropic-ai/claude-code', '@openai/codex', '@opencode/cli')
+$script:LegacyPackages = @('opencode-ai')
 $script:Arguments = @(
     '--dangerously-skip-permissions',
     '--dangerously-bypass-approvals-and-sandbox',
@@ -120,6 +121,10 @@ foreach ($readmePath in $script:Readmes) {
     foreach ($name in $script:WindowsScripts + $script:LinuxScripts + $script:Packages + $script:Arguments) {
         Assert-Documentation ($readme.Contains($name)) "'$name' is missing in $readmePath"
     }
+    foreach ($name in $script:LegacyPackages) {
+        Assert-Documentation ($readme.Contains($name)) "Legacy package compatibility for '$name' is missing in $readmePath"
+    }
+    Assert-Documentation ($readme -notmatch '(?i)npm\s+(?:i|install)\s+(?:-g|--global)\s+opencode-ai') "The obsolete OpenCode install command is present in $readmePath"
     foreach ($name in @('approval_policy', 'sandbox_mode', 'danger-full-access')) {
         Assert-Documentation ($readme.Contains($name)) "Codex Full Access setting '$name' is missing in $readmePath"
     }
@@ -147,6 +152,14 @@ foreach ($documentPath in $documentationPaths) {
 
 $compactDocumentation = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\codex-compact.md')
 Assert-Documentation ($compactDocumentation -match '(?m)^`revert`.*`codex-handoff\.json`.*`notify`.*`true`') 'The compact revert boundary and popup recovery are not documented on one line.'
+
+$agentInstallMatrix = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\implementation\agent-install-matrix.md')
+Assert-Documentation ($agentInstallMatrix.Contains('npm i -g @opencode/cli@latest')) 'The agent install matrix does not use the current OpenCode package.'
+Assert-Documentation ($agentInstallMatrix.Contains('opencode-ai')) 'The agent install matrix does not document legacy OpenCode package compatibility.'
+Assert-Documentation ($agentInstallMatrix -notmatch '(?i)npm\s+(?:i|install)\s+(?:-g|--global)\s+opencode-ai') 'The agent install matrix retains the obsolete OpenCode install command.'
+
+$agentRouterAudit = Read-Utf8 (Join-Path $script:RepositoryRoot 'docs\implementation\agentrouter-agents.md')
+Assert-Documentation ($agentRouterAudit.Contains('npm `@opencode/cli`') -and $agentRouterAudit.Contains('legacy `opencode-ai`')) 'The AgentRouter audit does not document current and legacy OpenCode packages.'
 
 $license = Join-Path $script:RepositoryRoot 'LICENSE'
 Assert-Documentation (Test-Path -LiteralPath $license -PathType Leaf) 'LICENSE is missing.'

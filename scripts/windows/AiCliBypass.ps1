@@ -17,7 +17,8 @@ $script:AiCliDefinitions = @{
     }
     opencode = [pscustomobject]@{
         Tool = 'opencode'
-        Package = 'opencode-ai'
+        Package = '@opencode/cli'
+        LegacyPackages = @('opencode-ai')
         Command = 'opencode'
         Arguments = @('--auto')
     }
@@ -31,6 +32,16 @@ function Get-AiCliDefinition {
         throw "Unsupported tool '$Tool'. Expected claude, codex, or opencode."
     }
     return $script:AiCliDefinitions[$key]
+}
+
+function Get-AiCliSupportedPackages {
+    param([Parameter(Mandatory = $true)]$Definition)
+
+    $packages = @($Definition.Package)
+    if ($null -ne $Definition.PSObject.Properties['LegacyPackages']) {
+        $packages += @($Definition.LegacyPackages)
+    }
+    return @($packages | Select-Object -Unique)
 }
 
 function Assert-AiCliWindows {
@@ -321,14 +332,16 @@ function Find-AiCliExistingTargetShim {
         [AllowNull()]$ExistingState
     )
 
-    if ($Definition.Tool -ne 'codex') {
-        return $null
-    }
-    if ($null -ne $ExistingState -and $null -ne $ExistingState.PSObject.Properties['TargetShim']) {
-        $fromState = Test-AiCliExistingTargetShim -Target ([string]$ExistingState.TargetShim) -Paths $Paths -RequireCodexShim
+    if ($Definition.Tool -in @('codex', 'opencode') -and
+        $null -ne $ExistingState -and $null -ne $ExistingState.PSObject.Properties['TargetShim']) {
+        $fromState = Test-AiCliExistingTargetShim -Target ([string]$ExistingState.TargetShim) -Paths $Paths -RequireCodexShim:($Definition.Tool -eq 'codex')
         if ($null -ne $fromState) {
             return $fromState
         }
+    }
+
+    if ($Definition.Tool -ne 'codex') {
+        return $null
     }
 
     $commands = @(Get-Command ($Definition.Command + '.cmd') -CommandType Application -All -ErrorAction SilentlyContinue)
@@ -1431,6 +1444,22 @@ function Assert-AiCliCodexConfigState {
     }
 }
 
+function Get-AiCliStateOwnedPackages {
+    param(
+        [Parameter(Mandatory = $true)]$State,
+        [Parameter(Mandatory = $true)]$Definition
+    )
+
+    $ownedPackages = @()
+    if ($null -ne $State.PSObject.Properties['OwnedPackages']) {
+        $ownedPackages += @($State.OwnedPackages)
+    }
+    if ([bool]$State.InstalledByBypass) {
+        $ownedPackages += [string]$State.Package
+    }
+    return @($ownedPackages | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
+}
+
 function Assert-AiCliToolState {
     param(
         [Parameter(Mandatory = $true)]$State,
@@ -1444,7 +1473,8 @@ function Assert-AiCliToolState {
     if ([int]$State.SchemaVersion -ne $script:AiCliSchemaVersion) {
         throw "Unsupported tool state schema '$($State.SchemaVersion)'."
     }
-    if ($State.Tool -ne $Definition.Tool -or $State.Package -ne $Definition.Package -or $State.Command -ne $Definition.Command) {
+    $supportedPackages = @(Get-AiCliSupportedPackages -Definition $Definition)
+    if ($State.Tool -ne $Definition.Tool -or $supportedPackages -notcontains [string]$State.Package -or $State.Command -ne $Definition.Command) {
         throw "Tool state does not match the fixed '$($Definition.Tool)' registry definition."
     }
     if (-not [string]::Equals((Get-AiCliCanonicalPath ([string]$State.WrapperPath)), (Get-AiCliCanonicalPath $Paths.Wrapper), [StringComparison]::OrdinalIgnoreCase)) {
@@ -1452,6 +1482,17 @@ function Assert-AiCliToolState {
     }
     if (-not ($State.InstalledByBypass -is [bool])) {
         throw 'Tool state InstalledByBypass must be a Boolean.'
+    }
+    if ($null -ne $State.PSObject.Properties['OwnedPackages']) {
+        $ownedPackages = @($State.OwnedPackages)
+        if ($null -eq $State.OwnedPackages) {
+            throw 'Tool state OwnedPackages must be an array when present.'
+        }
+        foreach ($package in $ownedPackages) {
+            if ($supportedPackages -notcontains [string]$package) {
+                throw "Tool state contains unsupported owned package '$package'."
+            }
+        }
     }
     if ($Definition.Tool -eq 'codex' -and $null -ne $State.PSObject.Properties['CodexConfig']) {
         Assert-AiCliCodexConfigState -State $State.CodexConfig
@@ -1547,6 +1588,7 @@ function Install-AiCliBypass {
     $codexConfigWritten = $false
     $packageCreated = $false
     $packageExistedBeforeInstall = $null
+    $legacyPackageExistedBeforeInstall = $false
     $pathChange = $null
     $existingTargetShim = Find-AiCliExistingTargetShim -Definition $definition -Paths $paths -ExistingState $existingToolState
 
@@ -1563,25 +1605,39 @@ function Install-AiCliBypass {
             $codexConfigWritten = $true
         }
 
-        if ($null -eq $existingTargetShim) {
+        if ($definition.Tool -eq 'opencode' -or $null -eq $existingTargetShim) {
             $packageExistedBeforeInstall = Test-AiCliPackageInstalled -Package $definition.Package
         }
+        if ($null -ne $definition.PSObject.Properties['LegacyPackages']) {
+            foreach ($legacyPackage in @($definition.LegacyPackages)) {
+                if (Test-AiCliPackageInstalled -Package $legacyPackage) {
+                    $legacyPackageExistedBeforeInstall = $true
+                }
+            }
+        }
+        if ($legacyPackageExistedBeforeInstall -and $packageExistedBeforeInstall -eq $false) {
+            Write-Host "Detected legacy $($definition.LegacyPackages -join ', ') installation; installing $($definition.Package)."
+        }
 
-        if ($definition.Tool -eq 'codex' -and $null -eq $existingTargetShim -and [bool]$packageExistedBeforeInstall) {
+        if ($definition.Tool -in @('codex', 'opencode') -and $null -eq $existingTargetShim -and [bool]$packageExistedBeforeInstall) {
             $npmPrefix = Get-AiCliNpmPrefix
             $prefixTarget = Join-Path $npmPrefix ($definition.Command + '.cmd')
-            $existingTargetShim = Test-AiCliExistingTargetShim -Target $prefixTarget -Paths $paths -RequireCodexShim
+            $existingTargetShim = Test-AiCliExistingTargetShim -Target $prefixTarget -Paths $paths -RequireCodexShim:($definition.Tool -eq 'codex')
             if ($null -eq $existingTargetShim) {
                 throw "The $($definition.Package) package is already installed, but its official npm shim could not be located. Refusing to mutate the existing package; repair the npm shim or PATH and retry."
             }
         }
 
-        $packageCreated = ($null -eq $existingTargetShim -and $packageExistedBeforeInstall -eq $false)
-        $targetWasExisting = ($null -ne $existingTargetShim)
-        if ($null -ne $existingTargetShim) {
-            $targetShim = $existingTargetShim
+        $installCurrentPackage = if ($definition.Tool -eq 'claude') {
+            $null -eq $existingTargetShim
         }
         else {
+            $packageExistedBeforeInstall -eq $false -and
+                ($null -eq $existingTargetShim -or $definition.Tool -eq 'opencode')
+        }
+        $packageCreated = $installCurrentPackage
+        $targetWasExisting = ($null -ne $existingTargetShim)
+        if ($installCurrentPackage) {
             Install-AiCliPackage -Package $definition.Package
             $npmPrefix = Get-AiCliNpmPrefix
             $targetShim = Join-Path $npmPrefix ($definition.Command + '.cmd')
@@ -1592,7 +1648,12 @@ function Install-AiCliBypass {
                 throw "The npm shim at '$targetShim' does not identify the official @openai/codex CLI."
             }
         }
-        $packageCreated = (-not $targetWasExisting -and $packageExistedBeforeInstall -eq $false)
+        elseif ($null -ne $existingTargetShim) {
+            $targetShim = $existingTargetShim
+        }
+        else {
+            throw "The $($definition.Package) package is not installed and no upstream shim is available."
+        }
 
         $targetMatchesSavedState = $false
         if ($null -ne $existingToolState -and $null -ne $existingToolState.PSObject.Properties['TargetShim']) {
@@ -1606,11 +1667,17 @@ function Install-AiCliBypass {
                 $targetMatchesSavedState = $false
             }
         }
+        $ownedPackages = @()
+        if ($null -ne $existingToolState) {
+            $ownedPackages += @(Get-AiCliStateOwnedPackages -State $existingToolState -Definition $definition)
+        }
         if ($packageCreated) {
+            $ownedPackages += [string]$definition.Package
             $installedByBypass = $true
         }
         elseif ($null -ne $existingToolState) {
-            $installedByBypass = [bool]$existingToolState.InstalledByBypass -and $targetMatchesSavedState
+            $installedByBypass = [bool]$existingToolState.InstalledByBypass -and $targetMatchesSavedState -and
+                (@($ownedPackages) -contains [string]$definition.Package)
         }
         elseif ($targetWasExisting) {
             $installedByBypass = $false
@@ -1618,6 +1685,7 @@ function Install-AiCliBypass {
         else {
             $installedByBypass = -not [bool]$packageExistedBeforeInstall
         }
+        $ownedPackages = @($ownedPackages | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
 
         $canonicalTarget = Get-AiCliCanonicalPath $targetShim
         $canonicalWrapper = Get-AiCliCanonicalPath $paths.Wrapper
@@ -1639,6 +1707,7 @@ function Install-AiCliBypass {
             WrapperPath = $canonicalWrapper
             Arguments = @($definition.Arguments)
             InstalledByBypass = [bool]$installedByBypass
+            OwnedPackages = @($ownedPackages)
         }
         if ($definition.Tool -eq 'codex') {
             $toolStateData.CodexConfig = $codexConfig
@@ -1773,8 +1842,10 @@ function Uninstall-AiCliBypass {
             Remove-AiCliEmptyDirectories
         }
 
-        if ($null -ne $toolState -and [bool]$toolState.InstalledByBypass -and -not $KeepCli) {
-            Uninstall-AiCliPackage -Package $definition.Package
+        if ($null -ne $toolState -and -not $KeepCli) {
+            foreach ($ownedPackage in @(Get-AiCliStateOwnedPackages -State $toolState -Definition $definition)) {
+                Uninstall-AiCliPackage -Package $ownedPackage
+            }
         }
     }
     catch {

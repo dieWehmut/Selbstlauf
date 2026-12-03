@@ -16,6 +16,8 @@ $script:EnvironmentNames = @(
     'FAKE_NPM_PREFIX',
     'FAKE_NPM_LOG',
     'FAKE_NPM_PACKAGE_PRESENT',
+    'FAKE_NPM_OPENCODE_PACKAGE_PRESENT',
+    'FAKE_NPM_LEGACY_OPENCODE_PACKAGE_PRESENT',
     'FAKE_NPM_FAIL_INSTALL',
     'FAKE_NPM_FAIL_UNINSTALL',
     'FAKE_NPM_RESTORE_SHIM',
@@ -52,7 +54,7 @@ $script:ExpectedTools = [ordered]@{
         Argument = '--dangerously-bypass-approvals-and-sandbox'
     }
     opencode = [pscustomobject]@{
-        Package = 'opencode-ai'
+        Package = '@opencode/cli'
         Command = 'opencode'
         Argument = '--auto'
     }
@@ -175,6 +177,8 @@ function New-TestContext {
 @echo off
 setlocal DisableDelayedExpansion
 >>"%FAKE_NPM_LOG%" echo %*
+if /I "%~1"=="list" if "%~5"=="@opencode/cli" exit /b %FAKE_NPM_OPENCODE_PACKAGE_PRESENT%
+if /I "%~1"=="list" if "%~5"=="opencode-ai" exit /b %FAKE_NPM_LEGACY_OPENCODE_PACKAGE_PRESENT%
 if /I "%~1"=="list" exit /b %FAKE_NPM_PACKAGE_PRESENT%
 if /I "%~1"=="install" if "%FAKE_NPM_FAIL_INSTALL%"=="1" exit /b 41
 if /I "%~1"=="install" if not "%FAKE_NPM_RESTORE_SHIM%"=="" copy /Y "%FAKE_NPM_RESTORE_SOURCE%" "%FAKE_NPM_RESTORE_SHIM%" >nul
@@ -213,6 +217,8 @@ exit /b 0
     Set-ProcessEnvironmentValue 'FAKE_NPM_PREFIX' $prefix
     Set-ProcessEnvironmentValue 'FAKE_NPM_LOG' $npmLog
     Set-ProcessEnvironmentValue 'FAKE_NPM_PACKAGE_PRESENT' '1'
+    Set-ProcessEnvironmentValue 'FAKE_NPM_OPENCODE_PACKAGE_PRESENT' '1'
+    Set-ProcessEnvironmentValue 'FAKE_NPM_LEGACY_OPENCODE_PACKAGE_PRESENT' '1'
     Set-ProcessEnvironmentValue 'FAKE_NPM_FAIL_INSTALL' '0'
     Set-ProcessEnvironmentValue 'FAKE_NPM_FAIL_UNINSTALL' '0'
     Set-ProcessEnvironmentValue 'FAKE_NPM_RESTORE_SHIM' $null
@@ -295,6 +301,26 @@ function Get-JsonFile {
     return ([System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding($false))) | ConvertFrom-Json)
 }
 
+function Write-OpenCodeLegacyState {
+    param(
+        [string]$Package = 'opencode-ai',
+        [bool]$InstalledByBypass = $true
+    )
+
+    $paths = Get-AiCliPaths -Tool 'opencode'
+    $state = [ordered]@{
+        SchemaVersion = 1
+        Tool = 'opencode'
+        Package = $Package
+        Command = 'opencode'
+        TargetShim = [System.IO.Path]::GetFullPath((Join-Path $env:FAKE_NPM_PREFIX 'opencode.cmd'))
+        WrapperPath = $paths.Wrapper
+        Arguments = @('--auto')
+        InstalledByBypass = $InstalledByBypass
+    }
+    Write-TestText -Path $paths.ToolState -Text ($state | ConvertTo-Json -Depth 4) -Encoding (New-Object System.Text.UTF8Encoding($false))
+}
+
 function Get-NormalizedPathMatchCount {
     param([string]$PathValue, [string]$Entry)
 
@@ -347,6 +373,11 @@ function Test-ToolDefinitions {
         Assert-SequenceEqual @($expected.Argument) @($actual.Arguments) "Arguments for $toolName"
     }
     Assert-Throws { Get-AiCliDefinition -Tool 'opencode-beta' } 'OpenCode beta must not be supported.' '*Unsupported tool*'
+    Assert-SequenceEqual @('opencode-ai') @((Get-AiCliDefinition -Tool 'opencode').LegacyPackages) 'OpenCode legacy package compatibility'
+
+    $discoveryPath = Join-Path $script:RepositoryRoot 'apps\cli\src\process\discovery.ts'
+    $discoveryText = [System.IO.File]::ReadAllText($discoveryPath)
+    Assert-True ($discoveryText.Contains('opencode-ai\/bin\/opencode(?:\.exe)?')) 'Legacy OpenCode process discovery regex was removed.'
 }
 
 function Test-AllToolInstalls {
@@ -367,7 +398,7 @@ function Test-AllToolInstalls {
             Assert-True (Test-Path -LiteralPath $paths.GlobalState -PathType Leaf) "Global state missing for $toolName."
 
             $state = Get-JsonFile $paths.ToolState
-            $expectedStateProperties = @('SchemaVersion', 'Tool', 'Package', 'Command', 'TargetShim', 'WrapperPath', 'Arguments', 'InstalledByBypass')
+            $expectedStateProperties = @('SchemaVersion', 'Tool', 'Package', 'Command', 'TargetShim', 'WrapperPath', 'Arguments', 'InstalledByBypass', 'OwnedPackages')
             if ($toolName -eq 'codex') {
                 $expectedStateProperties += 'CodexConfig'
             }
@@ -1025,7 +1056,7 @@ function Test-OwnedPackageUninstall {
 function Test-ExistingPackageUninstall {
     $context = New-TestContext
     try {
-        Set-ProcessEnvironmentValue 'FAKE_NPM_PACKAGE_PRESENT' '0'
+        Set-ProcessEnvironmentValue 'FAKE_NPM_OPENCODE_PACKAGE_PRESENT' '0'
         Install-AiCliBypass -Tool 'opencode'
         $paths = Get-AiCliPaths -Tool 'opencode'
         $state = Get-JsonFile $paths.ToolState
@@ -1033,7 +1064,8 @@ function Test-ExistingPackageUninstall {
 
         Uninstall-AiCliBypass -Tool 'opencode'
         $lines = @(Get-NpmLogLines $context)
-        Assert-True (-not ($lines -contains 'uninstall --global opencode-ai')) 'Pre-existing package was uninstalled.'
+        Assert-True (-not ($lines -contains 'uninstall --global @opencode/cli')) 'Pre-existing current package was uninstalled.'
+        Assert-True (-not ($lines -contains 'uninstall --global opencode-ai')) 'Pre-existing legacy package was uninstalled.'
         Assert-True (Test-Path -LiteralPath (Join-Path $context.Prefix 'opencode.cmd')) 'Pre-existing upstream shim was removed.'
     }
     finally {
@@ -1052,6 +1084,66 @@ function Test-KeepCli {
         Assert-True (-not ($lines -contains 'uninstall --global @openai/codex')) '-KeepCli uninstalled the package.'
         Assert-True (-not (Test-Path -LiteralPath $paths.Wrapper)) '-KeepCli left the project wrapper.'
         Assert-True (-not (Test-Path -LiteralPath $paths.ToolState)) '-KeepCli left tool state.'
+    }
+    finally {
+        Remove-TestContext $context
+    }
+}
+
+function Test-LegacyStateUninstall {
+    $context = New-TestContext
+    try {
+        Write-OpenCodeLegacyState
+        Uninstall-AiCliBypass -Tool 'opencode'
+        $lines = @(Get-NpmLogLines $context)
+        Assert-True ($lines -contains 'uninstall --global opencode-ai') 'Legacy owned package was not uninstalled from old state.'
+        Assert-True (-not ($lines -contains 'uninstall --global @opencode/cli')) 'Legacy state uninstalled an unrelated current package.'
+    }
+    finally {
+        Remove-TestContext $context
+    }
+}
+
+function Test-LegacyStateMigration {
+    $context = New-TestContext
+    try {
+        Set-ProcessEnvironmentValue 'FAKE_NPM_OPENCODE_PACKAGE_PRESENT' '1'
+        Set-ProcessEnvironmentValue 'FAKE_NPM_LEGACY_OPENCODE_PACKAGE_PRESENT' '0'
+        Write-OpenCodeLegacyState
+
+        Install-AiCliBypass -Tool 'opencode'
+        $paths = Get-AiCliPaths -Tool 'opencode'
+        $state = Get-JsonFile $paths.ToolState
+        Assert-Equal '@opencode/cli' $state.Package 'Migration did not record the current package.'
+        Assert-True ([bool]$state.InstalledByBypass) 'Migration lost package ownership.'
+        Assert-SequenceEqual @('opencode-ai', '@opencode/cli') @($state.OwnedPackages) 'Migration did not retain both owned packages.'
+        Assert-NpmLogContains $context 'list --global --depth=0 opencode-ai'
+        Assert-NpmLogContains $context 'install --global @opencode/cli'
+
+        Uninstall-AiCliBypass -Tool 'opencode'
+        Assert-NpmLogContains $context 'uninstall --global @opencode/cli'
+        Assert-NpmLogContains $context 'uninstall --global opencode-ai'
+    }
+    finally {
+        Remove-TestContext $context
+    }
+}
+
+function Test-LegacyPackageOwnership {
+    $context = New-TestContext
+    try {
+        Set-ProcessEnvironmentValue 'FAKE_NPM_OPENCODE_PACKAGE_PRESENT' '1'
+        Set-ProcessEnvironmentValue 'FAKE_NPM_LEGACY_OPENCODE_PACKAGE_PRESENT' '0'
+        Install-AiCliBypass -Tool 'opencode'
+        $paths = Get-AiCliPaths -Tool 'opencode'
+        $state = Get-JsonFile $paths.ToolState
+        Assert-SequenceEqual @('@opencode/cli') @($state.OwnedPackages) 'User-owned legacy package was wrongly claimed.'
+        Assert-NpmLogContains $context 'list --global --depth=0 opencode-ai'
+
+        Uninstall-AiCliBypass -Tool 'opencode'
+        $lines = @(Get-NpmLogLines $context)
+        Assert-True ($lines -contains 'uninstall --global @opencode/cli') 'Current owned package was not uninstalled.'
+        Assert-True (-not ($lines -contains 'uninstall --global opencode-ai')) 'User-owned legacy package was uninstalled.'
     }
     finally {
         Remove-TestContext $context
@@ -1201,8 +1293,8 @@ function Test-MissingShimRollback {
         $initialPath = [System.IO.File]::ReadAllText($context.UserPathFile)
         Remove-Item -LiteralPath (Join-Path $context.Prefix 'opencode.cmd') -Force
         Assert-Throws { Install-AiCliBypass -Tool 'opencode' } 'Missing upstream shim must terminate.' '*shim*'
-        Assert-NpmLogContains $context 'install --global opencode-ai'
-        Assert-NpmLogContains $context 'uninstall --global opencode-ai'
+        Assert-NpmLogContains $context 'install --global @opencode/cli'
+        Assert-NpmLogContains $context 'uninstall --global @opencode/cli'
         Assert-True (-not (Test-Path -LiteralPath $paths.Wrapper)) 'Missing shim left a wrapper.'
         Assert-True (-not (Test-Path -LiteralPath $paths.ToolState)) 'Missing shim left tool state.'
         Assert-Equal $initialPath ([System.IO.File]::ReadAllText($context.UserPathFile)) 'Missing shim changed PATH.'
@@ -1677,6 +1769,9 @@ Invoke-Test 'npm stderr warnings do not fail successful commands' { Test-NpmStde
 Invoke-Test 'uninstall reverses owned package' { Test-OwnedPackageUninstall }
 Invoke-Test 'uninstall keeps pre-existing package' { Test-ExistingPackageUninstall }
 Invoke-Test 'KeepCli retains package' { Test-KeepCli }
+Invoke-Test 'legacy state uninstalls the formerly owned package' { Test-LegacyStateUninstall }
+Invoke-Test 'legacy state migrates package ownership' { Test-LegacyStateMigration }
+Invoke-Test 'user-owned legacy package remains unclaimed' { Test-LegacyPackageOwnership }
 Invoke-Test 'PATH ownership and deduplication' { Test-PathLifecycle }
 Invoke-Test 'missing npm fails without state' { Test-MissingNpm }
 Invoke-Test 'npm and late failures roll back' { Test-InstallRollback }
