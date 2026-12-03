@@ -2,6 +2,9 @@ import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 
 process.stdout.write(`READY ${JSON.stringify({ tty: process.stdin.isTTY && process.stdout.isTTY, cwd: process.cwd(), args: process.argv.slice(2) })}\n`);
+process.stdout.on('resize', () => {
+  process.stdout.write(`RESIZE ${process.stdout.columns} ${process.stdout.rows}\n`);
+});
 const input = createInterface({ input: process.stdin });
 input.on('line', (line) => {
   if (line === 'quit') process.exit(7);

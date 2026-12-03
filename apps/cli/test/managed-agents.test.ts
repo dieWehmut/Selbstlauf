@@ -45,10 +45,7 @@ test('real PTYs keep each process, argv, Unicode input, resize and output replay
   assert.equal(service.output(first.id, complete.offset).data, '');
   assert.equal(service.output(first.id, complete.offset + 100).reset, true);
   service.resize(first.id, 91, 27);
-  service.input(first.id, 'size\r');
-  // ConPTY may keep the child's initially reported 100x30 dimensions while the
-  // terminal API still accepts the resize. Non-Windows PTYs expose the exact size.
-  await waitForOutput(service, first.id, process.platform === 'win32' ? /SIZE (?:91 27|100 30)/u : /SIZE 91 27/u);
+  await waitForOutput(service, first.id, /RESIZE 91 27/u);
   assert.throws(() => service.remove(first.id), { status: 409 });
   service.input(first.id, 'quit\r');
   const deadline = Date.now() + 5000;
@@ -61,20 +58,18 @@ test('real PTYs keep each process, argv, Unicode input, resize and output replay
 });
 
 test('limits retained output and preserves a valid reconnect cursor', async (t) => {
-  // ConPTY prepends terminal mode sequences that can exceed a deliberately tiny
-  // buffer before polling observes READY. Keep the invariant while reserving
-  // enough room to exercise the same boundary on Windows.
-  const maxOutputChars = process.platform === 'win32' ? 4096 : 100;
+  const maxOutputChars = 100;
   const service = new ManagedAgentSessions({ maxOutputChars });
   t.after(() => service.stop());
   const session = await service.launch({ tool: 'custom', command: process.execPath, args: [terminalFixture] });
-  await waitForOutput(service, session.id, /READY/);
-  service.input(session.id, `${'终'.repeat(maxOutputChars * 2)}\rmarker\r`);
+  // ConPTY may prepend terminal mode sequences before READY is observable.
+  // Waiting for the tail marker keeps the capacity boundary independent of that preamble.
+  service.input(session.id, `${'x'.repeat(maxOutputChars * 2)}\rmarker\r`);
   await waitForOutput(service, session.id, /REPLY marker/);
   const output = service.output(session.id, 0);
   assert.equal(output.reset, true);
   assert.ok(output.fromOffset > 0);
-  assert.ok(output.data.length <= maxOutputChars);
+  assert.equal(output.data.length, maxOutputChars);
   assert.equal(output.fromOffset + output.data.length, output.offset);
   assert.equal(service.output(session.id, output.offset).data, '');
 });
