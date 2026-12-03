@@ -76,6 +76,11 @@ Assert-True $rateLimitGuarded 'an api.github.com failure is caught rather than f
 
 # A step that exists only to add confidence must not be able to fail the build on its own
 # inability to run: both of its skip paths must exit 0.
+$pythonMatrix = Get-Content -LiteralPath (Join-Path $workflowDirectory 'ci-python-matrix.yml') -Raw
+$compactWindowsPath = 'scripts/install/windows/install-codex-compact-windows.ps1'
+$compactWindowsPathCount = ([regex]::Matches($pythonMatrix, [regex]::Escape($compactWindowsPath))).Count
+Assert-True ($compactWindowsPathCount -eq 2) 'the compact Windows installer is in both CI matrix path filters'
+
 $release = Get-Content -LiteralPath (Join-Path $workflowDirectory 'release-desktop.yml') -Raw
 Assert-True ($release -match 'skipping the in-place upgrade check') 'the upgrade check still reports when it is skipped'
 $skipExits = ([regex]::Matches($release, 'skipping the in-place upgrade check[\s\S]{0,400}?exit 0')).Count
@@ -96,6 +101,15 @@ foreach ($jobName in 'test', 'package') {
     Assert-True ($job -match '(?m)^    runs-on: windows-latest\s*$') "the $jobName job runs on Windows"
     Assert-True ($job -match '(?m)^    timeout-minutes: 20\s*$') "the $jobName job has a 20-minute timeout"
 }
+
+$linuxScriptTests = Get-WorkflowJobBody -Workflow $release -JobName 'linux-script-tests'
+Assert-True ($linuxScriptTests -match '(?m)^    runs-on: ubuntu-latest\s*$') 'the linux-script-tests job runs on Ubuntu'
+Assert-True ($linuxScriptTests -match '(?m)^    timeout-minutes: 5\s*$') 'the linux-script-tests job has a 5-minute timeout'
+
+Assert-True ($release -match '(?m)^permissions:\r?\n  contents: read\s*$') 'the workflow defaults to read-only contents'
+$package = Get-WorkflowJobBody -Workflow $release -JobName 'package'
+Assert-True ($package -match '(?m)^    permissions:\r?\n      contents: write\s*$') 'the package job alone can publish release contents'
+Assert-True ($package -match 'softprops/action-gh-release@v2') 'the package job contains the tag publishing step'
 
 Assert-True ($release -match '(?ms)^      - name: Upload installers\r?\n        uses: actions/upload-artifact@v4\r?\n        with:\r?\n(?:          [^\r\n]+\r?\n)*?          retention-days: 3\s*$') 'the installer artifact is retained for three days'
 
