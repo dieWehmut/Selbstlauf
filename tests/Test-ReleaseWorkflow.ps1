@@ -86,6 +86,23 @@ Assert-True ($release -match 'skipping the in-place upgrade check') 'the upgrade
 $skipExits = ([regex]::Matches($release, 'skipping the in-place upgrade check[\s\S]{0,400}?exit 0')).Count
 Assert-True ($skipExits -ge 2) "both skip paths exit 0 (found $skipExits)"
 
+# The upgrade baseline must be the previous *version*, derived from the package manifest.
+# It used to be excluded via github.ref_name, which on workflow_dispatch is the branch name
+# ('main') and therefore excludes nothing: the already published installer for the same
+# version stayed in the candidate list and the "upgrade" reinstalled the same version, so a
+# dispatch of a released version silently proved nothing. See the v0.9.5 dispatch that
+# downloaded v0.9.5 as its "previous" release.
+$upgradeStep = [regex]::Match($release, '(?ms)^      - name: Verify the x64 installer upgrades an existing install in place\r?\n(?<Body>.*?)(?=^      - name:)').Groups['Body'].Value
+Assert-True ($upgradeStep.Length -gt 0) 'the in-place upgrade step was found in the release workflow'
+Assert-True ($upgradeStep -notmatch 'github\.ref_name') 'the upgrade baseline is not taken from github.ref_name (it is the branch name on a manual dispatch)'
+Assert-True ($upgradeStep -match 'apps/desktop/package\.json') 'the version being built is read from the desktop package manifest'
+Assert-True ($upgradeStep -match '\$currentTag\s*=\s*"v\$version"') 'the current release tag is constructed from the package version'
+Assert-True ($upgradeStep -match '\$_\.tag_name\s+-ne\s+\$currentTag') 'releases carrying the version being built are excluded from the upgrade candidates'
+Assert-True ($upgradeStep -match 'refusing to run the in-place upgrade check against') 'a same-version upgrade base fails loudly instead of passing silently'
+Assert-True ($upgradeStep -match 'could not parse the package version') 'an unparseable version skips the check with a report rather than guessing'
+Assert-True ($upgradeStep -match 'no previous release with an x64 installer was found') 'a missing previous release skips the check with a report'
+Assert-True ($upgradeStep -match '\$assetName') 'the upgrade base asset is pinned to the previous release tag'
+
 # The Windows jobs must be bounded so a stuck process cannot consume the default six-hour
 # runner limit. Both jobs run npm installs and desktop builds, so keep the same reviewed budget.
 function Get-WorkflowJobBody {
@@ -107,9 +124,28 @@ Assert-True ($linuxScriptTests -match '(?m)^    runs-on: ubuntu-latest\s*$') 'th
 Assert-True ($linuxScriptTests -match '(?m)^    timeout-minutes: 5\s*$') 'the linux-script-tests job has a 5-minute timeout'
 
 Assert-True ($release -match '(?m)^permissions:\r?\n  contents: read\s*$') 'the workflow defaults to read-only contents'
+
+# `contents: write` used to cover the whole package job, which runs npm lifecycle scripts and
+# executes a downloaded installer. Publishing is now its own job so that a write token is never
+# present while third-party build and install code runs.
 $package = Get-WorkflowJobBody -Workflow $release -JobName 'package'
-Assert-True ($package -match '(?m)^    permissions:\r?\n      contents: write\s*$') 'the package job alone can publish release contents'
-Assert-True ($package -match 'softprops/action-gh-release@v2') 'the package job contains the tag publishing step'
+$publish = Get-WorkflowJobBody -Workflow $release -JobName 'publish'
+
+Assert-True ($package.Length -gt 0) 'the package job exists'
+Assert-True ($publish.Length -gt 0) 'the release has a separate publish job'
+Assert-True ($package -match '(?m)^    permissions:\r?\n      contents: read\s*$') 'the package job is explicitly read-only'
+# Anchored at a YAML key so the explanatory comment in the publish job's header (which
+# mentions `contents: write` in prose) cannot make this pass or fail by accident.
+Assert-True ($package -notmatch '(?m)^\s+contents:\s*write\s*$') 'the package job cannot write release contents'
+Assert-True ($package -notmatch 'softprops/action-gh-release') 'the package job does not publish the release'
+Assert-True ($publish -match '(?m)^    permissions:\r?\n      contents: write\s*$') 'the publish job alone can publish release contents'
+Assert-True ($publish -match '(?m)^    needs:\s*package\s*$') 'the publish job runs only after the package job succeeded'
+Assert-True ($publish -match "(?m)^    if: startsWith\(github\.ref, 'refs/tags/v'\)\s*$") 'the publish job runs only for tag pushes, never for a manual dispatch of a branch'
+Assert-True ($publish -match '(?m)^    runs-on: ubuntu-latest\s*$') 'the publish job runs on Ubuntu'
+Assert-True ($publish -match '(?m)^    timeout-minutes: 10\s*$') 'the publish job has a 10-minute timeout'
+Assert-True ($publish -match 'softprops/action-gh-release@v2') 'the publish job contains the tag publishing step'
+Assert-True ($publish -match '(?s)actions/download-artifact@v4.*?name: selbstlauf-desktop-installers') 'the publish job downloads the verified installers by artifact name'
+Assert-True ($package -match '(?s)actions/upload-artifact@v4.*?name: selbstlauf-desktop-installers') 'the package job uploads the installers under the name the publish job downloads'
 
 $installerVerifier = Get-Content -LiteralPath (Join-Path $script:RepositoryRoot 'scripts/desktop/verify-installer.ps1') -Raw
 Assert-True ($installerVerifier.Contains("Join-Path `$probeDirectory 'claude-code'")) 'the installer discovery probe uses Claude Code package identity'

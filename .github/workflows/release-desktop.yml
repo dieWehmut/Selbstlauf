@@ -77,8 +77,11 @@ jobs:
       - linux-script-tests
     runs-on: windows-latest
     timeout-minutes: 20
+    # Building an installer is not publishing one. This job runs npm lifecycle scripts and
+    # downloads an installer from a previous release, so it must not hold a write token.
+    # Publishing happens in the separate `publish` job below.
     permissions:
-      contents: write
+      contents: read
     env:
       # The release ships unsigned installers; do not look for a certificate.
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -118,20 +121,40 @@ jobs:
 
       # Installing over an existing version is the path a user actually takes, and it
       # is a different code path inside NSIS from a fresh install: a duplicated
-      # uninstall entry or a merged-in old payload only appears here. The previous
-      # published release is used as the base.
+      # uninstall entry or a merged-in old payload only appears here. The most recent
+      # published release *older than the one being built* is used as the base.
+      #
+      # The version being built is read from the package manifest, never from
+      # github.ref_name. A workflow_dispatch run executes on a branch, where ref_name is
+      # the branch name ('main'), so excluding ref_name excludes nothing: the already
+      # published installer for this same version stays in the candidate list and the
+      # check reinstalls the same version instead of upgrading from an older one.
       - name: Verify the x64 installer upgrades an existing install in place
         shell: pwsh
         env:
           # Authenticated, because the anonymous limit is 60 requests per hour per IP and the
           # runners share one. This call is what a release does LAST, so an anonymous 403 here
           # fails a build whose installers were already verified — and it did, on v0.8.4, with
-          # "API rate limit exceeded". The token raises the limit to 5000/hour.
+          # "API rate limit exceeded". The token raises the limit to 5000/hour. Listing releases
+          # and downloading an asset only need read access, which this job has.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $installer = Get-ChildItem -LiteralPath tmp/desktop-dist -Filter 'Selbstlauf-Setup-*-x64.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $installer) { throw 'no x64 installer was produced' }
 
-          # The most recent release that is not the one being built.
+          # The tag of the release being built, derived from the version the installers were
+          # built from. For a tag push the test job has already asserted that this version
+          # matches the tag, so the same tag is correct on both tag releases and manual runs.
+          $version = [string](Get-Content -LiteralPath 'apps/desktop/package.json' -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)*$') {
+            # An unparseable version means the tag being built is unknown, and an upgrade check
+            # against an unknown baseline would either pick this same version or nothing. Say so.
+            Write-Warning "could not parse the package version ('$version'); skipping the in-place upgrade check"
+            exit 0
+          }
+          $currentTag = "v$version"
+          Write-Host "the release being built is $currentTag"
+
           $headers = @{
             'User-Agent' = 'selbstlauf-ci'
             'Accept' = 'application/vnd.github+json'
@@ -154,21 +177,35 @@ jobs:
             exit 0
           }
 
+          # The API returns releases newest first, so the first published release that is not the
+          # one being built and that actually carries the matching x64 installer is the previous
+          # version. The asset name pins the release to its own tag, so a mismatched upload
+          # cannot be mistaken for a valid upgrade base.
           $previous = $releases |
-            Where-Object { $_.tag_name -ne "${{ github.ref_name }}" } |
-            Where-Object { $_.assets.name -contains 'Selbstlauf-Setup-' + $_.tag_name.TrimStart('v') + '-x64.exe' } |
+            Where-Object { $_.tag_name -and $_.tag_name -ne $currentTag -and -not $_.draft } |
+            Where-Object {
+              $tag = [string]$_.tag_name
+              @($_.assets | Where-Object { $_.name -eq "Selbstlauf-Setup-$($tag.TrimStart('v'))-x64.exe" }).Count -gt 0
+            } |
             Select-Object -First 1
 
           if (-not $previous) {
-            # Nothing to upgrade from yet (for example the first release). Say so
-            # instead of silently reporting a pass for a check that did not run.
-            Write-Warning 'no previous release with an x64 installer was found; skipping the in-place upgrade check'
+            # Nothing to upgrade from yet (for example the first release of this version).
+            # Say so instead of silently reporting a pass for a check that did not run.
+            Write-Warning "no previous release with an x64 installer was found before $currentTag; skipping the in-place upgrade check"
             exit 0
           }
 
-          $asset = $previous.assets | Where-Object { $_.name -like 'Selbstlauf-Setup-*-x64.exe' } | Select-Object -First 1
+          if ([string]$previous.tag_name -eq $currentTag) {
+            # The filter above should make this impossible; if it ever happens, an "upgrade" from
+            # the same version would pass while proving nothing about in-place upgrades.
+            throw "refusing to run the in-place upgrade check against $currentTag itself"
+          }
+
+          $assetName = "Selbstlauf-Setup-$([string]$previous.tag_name.TrimStart('v'))-x64.exe"
+          $asset = $previous.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
           $baseInstaller = Join-Path $env:TEMP $asset.name
-          Write-Host "upgrading from $($previous.tag_name) ($($asset.name))"
+          Write-Host "upgrading from $($previous.tag_name) ($($asset.name)) to $currentTag"
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $baseInstaller -UseBasicParsing
 
           scripts/desktop/verify-installer.ps1 -Installer $installer -UpgradeFrom $baseInstaller
@@ -181,8 +218,26 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Publishing is the only step that needs a write token, so it lives in its own job. The
+  # `package` job runs npm lifecycle scripts and downloads an installer from the network; giving
+  # that job `contents: write` would let any of it modify the repository or the release. This job
+  # does nothing but fetch the verified artefacts and attach them to a release, and it runs only
+  # for tag pushes — a manual dispatch must not try to publish a release for a branch.
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified installers
+        uses: actions/download-artifact@v4
+        with:
+          name: selbstlauf-desktop-installers
+          path: tmp/desktop-dist
+
       - name: Publish the GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: tmp/desktop-dist/Selbstlauf-Setup-*.exe
