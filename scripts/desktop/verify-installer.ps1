@@ -435,14 +435,14 @@ $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 Assert-Condition ($null -ne $nodeExe) 'node.exe is required to prove the installed app discovers a live process'
 $probeDirectory = Join-Path $env:TEMP 'selbstlauf-discovery-probe'
 New-Item -ItemType Directory -Force -Path $probeDirectory | Out-Null
-# The probe keeps running under its own file name and carries the marker path as
-# an argument, so the provider sees a supported CLI token on its command line.
-# Passing an inline `-e` script would need quoting that Start-Process does not do.
-$probeScript = Join-Path $probeDirectory 'probe.js'
+# The probe must use the executed entry point. An unused marker argument is
+# deliberately ignored by the real detector so prompts cannot impersonate an
+# agent. Claude Code's canonical package shape exercises the actual boundary.
+$probePackage = Join-Path $probeDirectory 'claude-code'
+New-Item -ItemType Directory -Force -Path $probePackage | Out-Null
+$probeScript = Join-Path $probePackage 'cli.js'
 Set-Content -LiteralPath $probeScript -Value 'setInterval(() => undefined, 1000);' -Encoding Ascii
-$probeMarker = Join-Path $probeDirectory 'claude.ps1'
-Set-Content -LiteralPath $probeMarker -Value '# discovery probe marker; never executed' -Encoding Ascii
-$probe = Start-Process -FilePath $nodeExe -ArgumentList @($probeScript, $probeMarker) -PassThru -WindowStyle Hidden
+$probe = Start-Process -FilePath $nodeExe -ArgumentList @($probeScript) -PassThru -WindowStyle Hidden
 try {
     $discovered = @()
     $listed = @()

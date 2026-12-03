@@ -111,6 +111,11 @@ $package = Get-WorkflowJobBody -Workflow $release -JobName 'package'
 Assert-True ($package -match '(?m)^    permissions:\r?\n      contents: write\s*$') 'the package job alone can publish release contents'
 Assert-True ($package -match 'softprops/action-gh-release@v2') 'the package job contains the tag publishing step'
 
+$installerVerifier = Get-Content -LiteralPath (Join-Path $script:RepositoryRoot 'scripts/desktop/verify-installer.ps1') -Raw
+Assert-True ($installerVerifier.Contains("Join-Path `$probeDirectory 'claude-code'")) 'the installer discovery probe uses Claude Code package identity'
+Assert-True ($installerVerifier.Contains("Join-Path `$probePackage 'cli.js'")) 'the installer discovery probe executes a Claude Code entry point'
+Assert-True ($installerVerifier -notmatch '\$probeMarker') 'the installer discovery probe does not rely on an ignored marker argument'
+
 Assert-True ($release -match '(?ms)^      - name: Upload installers\r?\n        uses: actions/upload-artifact@v4\r?\n        with:\r?\n(?:          [^\r\n]+\r?\n)*?          retention-days: 3\s*$') 'the installer artifact is retained for three days'
 
 # Keep the desktop tests serial and make leaks visible. Forced exit would hide a lifecycle leak
