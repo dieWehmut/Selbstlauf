@@ -238,7 +238,7 @@ describe('agent navigation with unavailable browser storage', () => {
       expect(screen.getByText(translate('配置已保存', {}, nextLocale))).toBeInTheDocument();
       expect(screen.getByDisplayValue('用户自己的提示 user prompt 日本語')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('tab', { name: translate('续写与进程', {}, nextLocale) }));
-      expect(await screen.findByRole('textbox', { name: translate('访问令牌', {}, nextLocale) })).toHaveValue('raw-token');
+      expect(await screen.findByLabelText(translate('访问令牌', {}, nextLocale))).toHaveValue('raw-token');
       expect(screen.getByText(/C:\/user\/用户路径\/config.toml/u)).toBeInTheDocument();
       expect(document.documentElement.lang).toBe(nextLocale);
     } finally { act(() => applyLocale('zh-CN')); }
@@ -258,7 +258,7 @@ describe('agent navigation with unavailable browser storage', () => {
       act(() => applyLocale('zh-TW'));
       expect(screen.getByText('2 個工具已升級')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('tab', { name: translate('续写与进程') }));
-      const token = await screen.findByRole('textbox', { name: translate('访问令牌') });
+      const token = await screen.findByLabelText(translate('访问令牌'));
       fireEvent.change(token, { target: { value: '' } });
       fireEvent.click(screen.getByRole('button', { name: translate('应用端点配置') }));
       expect(await screen.findByRole('alert')).toHaveTextContent('端點儲存失敗：disk-full: D:/用户目录');
@@ -1538,6 +1538,40 @@ describe('watchdog dashboard', () => {
     ]));
   });
 
+  it('masks the endpoint token field and commented token alternatives without leaking values', async () => {
+    const fake = api();
+    fake.codexProfiles = vi.fn(async () => ({
+      path: 'C:/demo/config.toml', exists: true,
+      active: { experimental_bearer_token: 'active-secret-token' },
+      alternatives: { experimental_bearer_token: ['old-secret-token', 'older-secret-token'] },
+      current: null,
+    }));
+    render(<App api={fake} />);
+    openSettings();
+    fireEvent.click(await screen.findByRole('tab', { name: '续写与进程' }));
+
+    const input = await screen.findByLabelText('访问令牌');
+    expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveAttribute('autocomplete', 'off');
+    expect(input).toHaveAttribute('spellcheck', 'false');
+    expect(input).toHaveValue('active-secret-token');
+
+    // No visible text leaks the active or commented token values.
+    expect(screen.queryByText('active-secret-token')).toBeNull();
+    expect(screen.queryByText('old-secret-token')).toBeNull();
+    expect(screen.queryByText('older-secret-token')).toBeNull();
+    expect(screen.getByText('已注释的备选')).toBeInTheDocument();
+
+    const chips = screen.getAllByRole('button', { name: /访问令牌 \d/u });
+    expect(chips.map((chip) => chip.textContent)).toEqual(['•••••• 1', '•••••• 2', '•••••• 3']);
+
+    // Clicking a masked chip still applies the real, underlying token value.
+    fireEvent.click(chips[1]);
+    await waitFor(() => expect(fake.applyCodexProfile).toHaveBeenCalledWith([
+      { key: 'experimental_bearer_token', value: 'older-secret-token' },
+    ]));
+  });
+
   it('removes a cleared endpoint token and retains its empty draft across service refreshes', async () => {
     const fake = api();
     let token: string | undefined = 'saved-token';
@@ -1550,7 +1584,7 @@ describe('watchdog dashboard', () => {
     render(<App api={fake} />);
     openSettings();
     fireEvent.click(await screen.findByRole('tab', { name: '续写与进程' }));
-    const input = await screen.findByRole('textbox', { name: '访问令牌' });
+    const input = await screen.findByLabelText('访问令牌');
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(fake.codexProfiles).toHaveBeenCalledTimes(2));
@@ -1574,10 +1608,10 @@ describe('watchdog dashboard', () => {
     render(<App api={fake} />);
     openSettings();
     fireEvent.click(await screen.findByRole('tab', { name: '续写与进程' }));
-    fireEvent.change(await screen.findByRole('textbox', { name: '访问令牌' }), { target: { value: '' } });
+    fireEvent.change(await screen.findByLabelText('访问令牌'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '应用端点配置' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('端点保存失败：磁盘不可写');
-    expect(screen.getByRole('textbox', { name: '访问令牌' })).toHaveValue('');
+    expect(screen.getByLabelText('访问令牌')).toHaveValue('');
     fireEvent.click(screen.getByRole('button', { name: 'https://second.example/v1' }));
     await waitFor(() => expect(fake.applyCodexProfile).toHaveBeenLastCalledWith([
       { key: 'experimental_bearer_token', value: null },
@@ -1613,7 +1647,7 @@ describe('watchdog dashboard', () => {
     render(<App api={fake} />);
     openSettings();
     fireEvent.click(await screen.findByRole('tab', { name: '续写与进程' }));
-    const token = await screen.findByRole('textbox', { name: '访问令牌' });
+    const token = await screen.findByLabelText('访问令牌');
     const save = screen.getByRole('button', { name: '应用端点配置' });
     fireEvent.change(token, { target: { value: '' } });
     fireEvent.click(save);
@@ -1638,7 +1672,7 @@ describe('watchdog dashboard', () => {
     render(<App api={fake} />);
     openSettings();
     fireEvent.click(await screen.findByRole('tab', { name: '续写与进程' }));
-    const token = await screen.findByRole('textbox', { name: '访问令牌' });
+    const token = await screen.findByLabelText('访问令牌');
     const save = screen.getByRole('button', { name: '应用端点配置' });
     expect(save).toBeDisabled();
     fireEvent.change(token, { target: { value: 'temporary-draft' } });
@@ -1656,7 +1690,7 @@ describe('watchdog dashboard', () => {
     render(<App api={fake} />);
     openSettings();
     fireEvent.click(await screen.findByRole('tab', { name: '续写与进程' }));
-    const token = await screen.findByRole('textbox', { name: '访问令牌' });
+    const token = await screen.findByLabelText('访问令牌');
     fireEvent.change(token, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(fake.codexProfiles).toHaveBeenCalledTimes(2));

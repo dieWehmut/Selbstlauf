@@ -1373,17 +1373,42 @@ function CodexEndpointsPanel(props: {
           ))}
         </div>
         {(['base_url', 'experimental_bearer_token'] as const).map((key) => {
-          const alternatives = profiles.alternatives[key] ?? [];
+          // The bearer token is a secret: mask it in the field and never render a
+          // commented alternative in plain text. The original value is still kept
+          // for the click handler, so selecting a chip applies the real token.
+          const isSecret = key === 'experimental_bearer_token';
+          const label = key === 'base_url' ? t("接口地址") : t("访问令牌");
+          const alternatives = [...new Set([...(profiles.alternatives[key] ?? []), activeByKey[key]].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0))];
           const current = valueOf(key);
           return (
             <div className="field-grid codex-endpoints__fields" key={key}>
-              <label><span>{key === 'base_url' ? t("接口地址") : t("访问令牌")}</span><input aria-label={key === 'base_url' ? t("接口地址") : t("访问令牌")} disabled={busy} value={current} onChange={(event) => setDraft((values) => ({ ...values, [key]: event.target.value }))} /></label>
+              <label>
+                <span>{label}</span>
+                <input
+                  aria-label={label}
+                  type={isSecret ? 'password' : 'text'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  value={current}
+                  onChange={(event) => setDraft((values) => ({ ...values, [key]: event.target.value }))}
+                />
+              </label>
               {alternatives.length > 0 && (
                 <div className="codex-endpoints__alternatives">
                   <span>{t("已注释的备选")}</span>
                   <div className="codex-endpoints__chips">
-                    {[...new Set([...alternatives, activeByKey[key]].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0))].map((alternative) => (
-                      <button key={alternative} className={alternative === current ? 'chip is-active' : 'chip'} type="button" disabled={busy} onClick={() => void switchTo(key, alternative)}>{alternative}</button>
+                    {alternatives.map((alternative, index) => (
+                      <button
+                        key={alternative}
+                        className={alternative === current ? 'chip is-active' : 'chip'}
+                        type="button"
+                        disabled={busy}
+                        aria-label={isSecret ? `${label} ${index + 1}` : undefined}
+                        onClick={() => void switchTo(key, alternative)}
+                      >
+                        {isSecret ? `•••••• ${index + 1}` : alternative}
+                      </button>
                     ))}
                   </div>
                 </div>

@@ -127,7 +127,24 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function loadPreferences(storage: DemoStorage | null): DemoPreferences | null {
+/**
+ * Names that must never reach local storage.
+ *
+ * The Pages demo is a static, shared deployment, so a bearer token or an
+ * `api_key`-style value written to `localStorage` would sit in plaintext where
+ * any script on the origin could read it. Token-like keys are stripped before
+ * anything is persisted; they still work in memory for the current page load.
+ */
+const SECRET_KEY_PATTERN = /token|secret|password|api[_-]?key/i;
+const isSecretKey = (key: string): boolean => SECRET_KEY_PATTERN.test(key);
+
+interface LoadedPreferences {
+  preferences: DemoPreferences;
+  /** True when old storage held token values that were dropped on load. */
+  strippedSecrets: boolean;
+}
+
+function loadPreferences(storage: DemoStorage | null): LoadedPreferences | null {
   try {
     const raw = storage?.getItem(STATIC_DEMO_STORAGE_KEY);
     if (!raw) return null;
@@ -141,8 +158,21 @@ function loadPreferences(storage: DemoStorage | null): DemoPreferences | null {
       || typeof value.hookInstallation.restartRequired !== 'boolean'
       || typeof value.hookInstallation.manualReviewRequired !== 'boolean'
       || !record(value.installedTools) || Object.values(value.installedTools).some((version) => version !== null && typeof version !== 'string')) return null;
+    const fields = value.codexProfileFields as { key: string; value: string }[];
+    const alternatives = value.codexAlternatives as Record<string, string[]>;
+    const codexProfileFields = fields.filter((field) => !isSecretKey(field.key));
+    const codexAlternatives = Object.fromEntries(Object.entries(alternatives).filter(([key]) => !isSecretKey(key)));
+    const strippedSecrets = codexProfileFields.length !== fields.length
+      || Object.keys(codexAlternatives).length !== Object.keys(alternatives).length;
     const config = structuredClone(parseConfig(value.config));
-    return { ...value, installed: value.installed ?? true, config } as unknown as DemoPreferences;
+    const preferences = {
+      ...value,
+      installed: value.installed ?? true,
+      config,
+      codexProfileFields,
+      codexAlternatives,
+    } as unknown as DemoPreferences;
+    return { preferences, strippedSecrets };
   } catch {
     // Old, truncated or manually edited local data must never blank the demo.
     return null;
@@ -152,7 +182,8 @@ function loadPreferences(storage: DemoStorage | null): DemoPreferences | null {
 /** Persist settings only; sample sessions and host/process identities reset on reload. */
 export function createStaticDemoApi(storageOption?: DemoStorage | null): WatchdogApi {
   const storage = storageOption === undefined ? browserStorage() : storageOption;
-  const saved = loadPreferences(storage);
+  const loaded = loadPreferences(storage);
+  const saved = loaded?.preferences ?? null;
   let installed = saved?.installed ?? true;
   let currentConfig: WatchdogConfig = saved?.config ?? structuredClone(initialConfig);
   let currentSessions = structuredClone(initialSessions);
@@ -184,7 +215,12 @@ export function createStaticDemoApi(storageOption?: DemoStorage | null): Watchdo
   });
   const preferences = (): DemoPreferences => ({
       schema: 1, installed, config: currentConfig, running: currentHealth.running,
-      startupInstalled, codexProfileFields, codexAlternatives, hookInstallation,
+      startupInstalled,
+      // Never persist token-like values or their commented alternatives. They stay
+      // in memory for this page load only; a reload starts without a token.
+      codexProfileFields: codexProfileFields.filter((field) => !isSecretKey(field.key)),
+      codexAlternatives: Object.fromEntries(Object.entries(codexAlternatives).filter(([key]) => !isSecretKey(key))),
+      hookInstallation,
       installedTools: Object.fromEntries(currentTools.map((tool) => [tool.id, tool.installed])),
   });
   let lastSaved = structuredClone(preferences());
@@ -213,6 +249,11 @@ export function createStaticDemoApi(storageOption?: DemoStorage | null): Watchdo
       throw new Error('浏览器无法保存演示设置，请检查本地存储权限或空间');
     }
   };
+  // A legacy record may still hold token values; rewrite it without them so the
+  // plaintext does not linger in storage until the next user action.
+  if (loaded?.strippedSecrets) {
+    try { persist(); } catch { /* Leave the sanitized in-memory state. */ }
+  }
   return {
     health: async () => structuredClone(currentHealth),
     audit: async (limit = 1_000) => structuredClone(events.slice(-limit)),

@@ -251,22 +251,69 @@ describe('static Pages demo API', () => {
     expect((await legacy.health()).ok).toBe(true);
   });
 
-  it('applies explicit null edits and keeps untouched active values across reloads', async () => {
+  it('applies explicit null edits and keeps non-token active values across reloads', async () => {
     const storage = memoryStorage();
     const api = createStaticDemoApi(storage);
     await api.applyCodexProfile([{ key: 'model', value: 'sample-model' }, { key: 'experimental_bearer_token', value: 'sample-token' }]);
     const before = await api.codexProfiles();
     expect(before.active.base_url).toBe('https://external-api-platform.hkgai.net/v1');
+    expect(before.active.experimental_bearer_token).toBe('sample-token');
+    // The token lives in memory for this page load only.
+    expect(storage.getItem(STATIC_DEMO_STORAGE_KEY)).not.toContain('sample-token');
     const outcome = await api.applyCodexProfile([{ key: 'experimental_bearer_token', value: null }, { key: 'base_url', value: 'https://new.test' }]);
     expect(outcome.changes).toContainEqual({ key: 'experimental_bearer_token', action: 'removed', value: null });
     const restored = createStaticDemoApi(storage);
     const after = await restored.codexProfiles();
     expect(after.active.model).toBe('sample-model');
     expect(after.active.base_url).toBe('https://new.test');
+    // Tokens are never persisted, so a reload starts without the secret.
     expect(after.active.experimental_bearer_token).toBeUndefined();
-    expect(after.alternatives.experimental_bearer_token).toEqual(['sample-token']);
+    expect(after.alternatives.experimental_bearer_token).toBeUndefined();
     await restored.applyCodexProfile([{ key: 'experimental_bearer_token', value: 'sample-token' }]);
     expect((await restored.codexProfiles()).active.experimental_bearer_token).toBe('sample-token');
     await expect(restored.applyCodexProfile([{ key: 'approval_policy', value: null }])).rejects.toThrow('unsupported');
+  });
+
+  it('never writes token values or commented token alternatives into local storage', async () => {
+    const storage = memoryStorage();
+    const api = createStaticDemoApi(storage);
+    await api.applyCodexProfile([{ key: 'experimental_bearer_token', value: 'super-secret-token' }]);
+    await api.applyCodexProfile([{ key: 'base_url', value: 'https://second.test/v1' }]);
+
+    const raw = storage.getItem(STATIC_DEMO_STORAGE_KEY)!;
+    expect(raw).not.toContain('super-secret-token');
+    const saved = JSON.parse(raw);
+    expect(saved.codexProfileFields.some((field: { key: string }) => field.key === 'experimental_bearer_token')).toBe(false);
+    expect(saved.codexAlternatives.experimental_bearer_token).toBeUndefined();
+    // Non-token settings still persist.
+    expect(saved.codexProfileFields).toContainEqual({ key: 'base_url', value: 'https://second.test/v1' });
+    expect(saved.codexAlternatives.base_url).toContain('https://external-api-platform.hkgai.net/v1');
+    // The token remains usable in memory for the current page load.
+    expect((await api.codexProfiles()).active.experimental_bearer_token).toBe('super-secret-token');
+  });
+
+  it('scrubs token values from legacy storage while keeping other settings', async () => {
+    const storage = memoryStorage();
+    const seed = createStaticDemoApi(storage);
+    await seed.updateConfig({ ...await seed.config(), pollIntervalMs: 6000 });
+    await seed.applyCodexProfile([{ key: 'base_url', value: 'https://kept.test/v1' }]);
+    const legacy = JSON.parse(storage.getItem(STATIC_DEMO_STORAGE_KEY)!);
+    legacy.codexProfileFields.push({ key: 'experimental_bearer_token', value: 'legacy-secret' });
+    legacy.codexAlternatives.experimental_bearer_token = ['legacy-alt-secret'];
+    storage.setItem(STATIC_DEMO_STORAGE_KEY, JSON.stringify(legacy));
+
+    const api = createStaticDemoApi(storage);
+    const profiles = await api.codexProfiles();
+    expect(profiles.active.base_url).toBe('https://kept.test/v1');
+    expect(profiles.active.experimental_bearer_token).toBeUndefined();
+    expect(profiles.alternatives.experimental_bearer_token).toBeUndefined();
+    expect((await api.config()).pollIntervalMs).toBe(6000);
+
+    const scrubbed = storage.getItem(STATIC_DEMO_STORAGE_KEY)!;
+    expect(scrubbed).not.toContain('legacy-secret');
+    expect(scrubbed).not.toContain('legacy-alt-secret');
+    const saved = JSON.parse(scrubbed);
+    expect(saved.codexProfileFields).toContainEqual({ key: 'base_url', value: 'https://kept.test/v1' });
+    expect(saved.codexAlternatives.base_url).toContain('https://external-api-platform.hkgai.net/v1');
   });
 });
