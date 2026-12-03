@@ -481,7 +481,7 @@ class RevertTests(PatcherTestCase):
         edited = self.text().replace(
             'remote_compaction = "unsupported"', 'remote_compaction = "v2"'
         )
-        self.config.write_text(edited, encoding="utf-8", newline="")
+        self.write_config(edited)
         result = self.revert()
         self.assert_ok(result)
         self.assertIn('remote_compaction = "v2"', self.text())
