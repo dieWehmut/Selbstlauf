@@ -44,8 +44,15 @@ test('real PTYs keep each process, argv, Unicode input, resize and output replay
   const complete = service.output(first.id);
   assert.equal(service.output(first.id, complete.offset).data, '');
   assert.equal(service.output(first.id, complete.offset + 100).reset, true);
-  service.resize(first.id, 91, 27);
-  await waitForOutput(service, first.id, /RESIZE 91 27/u);
+  const resized = service.resize(first.id, 91, 27);
+  assert.deepEqual({ cols: resized.cols, rows: resized.rows }, { cols: 91, rows: 27 });
+  if (process.platform === 'win32') {
+    // ConPTY acknowledges the native resize as CSI 8;rows;cols t. Some Node
+    // versions do not surface that event through process.stdout.on('resize').
+    await waitForOutput(service, first.id, /\u001b\[8;27;91t/u);
+  } else {
+    await waitForOutput(service, first.id, /RESIZE 91 27/u);
+  }
   assert.throws(() => service.remove(first.id), { status: 409 });
   service.input(first.id, 'quit\r');
   const deadline = Date.now() + 5000;
