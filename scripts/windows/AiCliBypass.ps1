@@ -1457,6 +1457,14 @@ function Get-AiCliStateOwnedPackages {
     if ([bool]$State.InstalledByBypass) {
         $ownedPackages += [string]$State.Package
     }
+    else {
+        # A replaced target must never inherit the current package from a stale
+        # ownership list written by an older release. Other owned legacy packages
+        # remain removable.
+        $ownedPackages = @($ownedPackages | Where-Object {
+            -not [string]::Equals([string]$_, [string]$State.Package, [StringComparison]::OrdinalIgnoreCase)
+        })
+    }
     return @($ownedPackages | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
 }
 
@@ -1684,6 +1692,14 @@ function Install-AiCliBypass {
         }
         else {
             $installedByBypass = -not [bool]$packageExistedBeforeInstall
+        }
+        if (-not [bool]$installedByBypass) {
+            # Keep legacy package records, but do not carry the current package
+            # across a target replacement. Uninstall must only remove packages
+            # this project installed.
+            $ownedPackages = @($ownedPackages | Where-Object {
+                -not [string]::Equals([string]$_, [string]$definition.Package, [StringComparison]::OrdinalIgnoreCase)
+            })
         }
         $ownedPackages = @($ownedPackages | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
 

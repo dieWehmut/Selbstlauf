@@ -911,6 +911,14 @@ function Test-CodexTargetReplacementDoesNotInheritOwnership {
         $state = Get-JsonFile $paths.ToolState
         Assert-Equal ([System.IO.Path]::GetFullPath($replacementTarget)) $state.TargetShim 'Replacement Codex target was not selected.'
         Assert-True (-not [bool]$state.InstalledByBypass) 'Replacement Codex target inherited ownership from the deleted shim.'
+        Assert-SequenceEqual @() @($state.OwnedPackages) 'Replacement Codex target retained stale package ownership.'
+
+        # State written by older releases could pair InstalledByBypass=false with
+        # the current package in OwnedPackages. Uninstall must also refuse that
+        # stale claim, not only rely on the corrected install path.
+        $state.InstalledByBypass = $false
+        $state.OwnedPackages = @('@openai/codex')
+        Write-TestText -Path $paths.ToolState -Text ($state | ConvertTo-Json -Depth 8) -Encoding (New-Object System.Text.UTF8Encoding($false))
 
         Uninstall-AiCliBypass -Tool 'codex'
         Assert-True (-not (@(Get-NpmLogLines $context) -contains 'uninstall --global @openai/codex')) 'Uninstall removed a replacement Codex package it did not install.'
