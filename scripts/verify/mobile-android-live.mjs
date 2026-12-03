@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startWatchdogProcess } from '../../apps/cli/dist/src/index.js';
+import { analyzeNativeInstrumentationResult } from './mobile-android-result.mjs';
 
 // Run after building the CLI, mobile APK and :app:assembleDebugAndroidTest.
 // Discovered sessions are disposable fixtures; the Shell is a real host PTY.
@@ -64,15 +65,16 @@ try {
   await adb('shell', 'pm', 'clear', 'de.diewehmut.selbstlauf');
   const scriptTimeout = process.env.SELBSTLAUF_ANDROID_SCRIPT_TIMEOUT_MS?.trim();
   const timeoutArguments = scriptTimeout ? ['-e', 'script_timeout_ms', scriptTimeout] : [];
-  const log = await adb('shell', 'am', 'instrument', '-w',
+  const log = await adb('shell', 'am', 'instrument', '-w', '-r',
     '-e', 'class', 'de.diewehmut.selbstlauf.NativeBridgeTest',
     ...timeoutArguments,
     '-e', 'gateway', `http://127.0.0.1:${remotePort}`,
     '-e', 'code', service.remoteGateway.pairingCode().code,
     'de.diewehmut.selbstlauf.test/androidx.test.runner.AndroidJUnitRunner');
   await writeFile(path.join(evidence, 'instrumentation.log'), log);
-  if (!/OK \(4 tests\)/u.test(log) || /FAILURES|Process crashed|INSTRUMENTATION_FAILED/u.test(log)) {
-    throw new Error(`Native remote journey failed; inspect ${path.join(evidence, 'instrumentation.log')}`);
+  const nativeResult = analyzeNativeInstrumentationResult(log);
+  if (!nativeResult.ok) {
+    throw new Error(`Native remote journey failed: ${nativeResult.reason}; inspect ${path.join(evidence, 'instrumentation.log')}`);
   }
   await writeFile(path.join(evidence, 'result.json'), JSON.stringify({
     serial, success: true, nativeTests: 4, sessionBackend: 'disposable fixture',
