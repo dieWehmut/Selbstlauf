@@ -20,7 +20,7 @@ test('reports every catalog tool with its state and install command', async () =
       ['@openai/codex', '0.155.0'],
       ['@google/gemini-cli', '0.60.0'],
       ['@xai-official/grok', '1.0.34'],
-      ['opencode-ai', '1.18.31'],
+      ['@opencode/cli', '2.4.4'],
       ['openclaw', '2026.9.4'],
     ]),
   });
@@ -61,7 +61,7 @@ test('lists the upgradeable tools and the ones that need a manual install', asyn
       ['@openai/codex', '0.155.0'],
       ['@google/gemini-cli', '0.50.0'],
       ['@xai-official/grok', '1.0.34'],
-      ['opencode-ai', '1.17.15'],
+      ['@opencode/cli', '1.17.15'],
       ['openclaw', '2026.9.4'],
     ]),
   });

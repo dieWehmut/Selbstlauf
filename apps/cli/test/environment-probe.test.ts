@@ -76,11 +76,11 @@ test('asks the registry for every npm-published tool', async () => {
     '@google/gemini-cli',
     '@kilocode/cli',
     '@openai/codex',
+    '@opencode/cli',
     '@qwen-code/qwen-code',
     '@xai-official/grok',
     'cline',
     'openclaw',
-    'opencode-ai',
   ]);
 });
 

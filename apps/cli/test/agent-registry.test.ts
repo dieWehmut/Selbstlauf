@@ -19,6 +19,15 @@ test('the registry covers every current AgentRouter guide without duplicate iden
   assert.equal(new Set(AGENT_REGISTRY.map((entry) => entry.id)).size, AGENT_REGISTRY.length);
 });
 
+test('uses the current official OpenCode package and OpenClaw script authorization', () => {
+  const opencode = AGENT_REGISTRY.find((entry) => entry.id === 'opencode')!;
+  const openclaw = AGENT_REGISTRY.find((entry) => entry.id === 'openclaw')!;
+
+  assert.equal(opencode.packageName, '@opencode/cli');
+  assert.equal(agentInstallCommand(opencode, 'linux'), 'npm i -g @opencode/cli@latest');
+  assert.equal(agentInstallCommand(openclaw, 'linux'), 'npm i -g openclaw@latest --allow-scripts=openclaw');
+});
+
 test('the complete registry produces stable catalog entries without GUI npm installers', async () => {
   // A foreign platform keeps this regression independent of applications installed on the test host.
   const platform: NodeJS.Platform = process.platform === 'win32' ? 'linux' : 'win32';

@@ -56,6 +56,40 @@ test('new CLI installers use only their official npm package and reviewed option
   assert.throws(() => installArguments({ ...entry, installArgs: ['--prefix=/tmp/evil'] }), TypeError);
 });
 
+test('guards OpenClaw lifecycle authorization by npm version', async () => {
+  const runs: Array<readonly string[]> = [];
+  const runWithVersion = async (version: string) => {
+    const upgrader = new ToolUpgrader({
+      runNpm: async (args) => { runs.push(args); return 'ok'; },
+      readNpmVersion: async () => version,
+    });
+    const result = await upgrader.upgrade('openclaw');
+    assert.equal(result.ok, true);
+  };
+
+  await runWithVersion('11.15.0');
+  await runWithVersion('11.16.0');
+  await runWithVersion('12.0.0');
+
+  assert.deepEqual(runs, [
+    ['i', '-g', 'openclaw@latest'],
+    ['i', '-g', 'openclaw@latest', '--allow-scripts=openclaw'],
+    ['i', '-g', 'openclaw@latest', '--allow-scripts=openclaw'],
+  ]);
+});
+
+test('fails OpenClaw when the npm version cannot be established', async () => {
+  let ran = false;
+  const upgrader = new ToolUpgrader({
+    runNpm: async () => { ran = true; return 'ok'; },
+    readNpmVersion: async () => { throw new Error('npm version unavailable'); },
+  });
+  const result = await upgrader.upgrade('openclaw');
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /npm version unavailable/u);
+  assert.equal(ran, false);
+});
+
 test('reports a failed install without throwing', async () => {
   const upgrader = new ToolUpgrader({
     runNpm: async () => {
@@ -81,16 +115,17 @@ test('upgrades every outdated tool and reports each outcome', async () => {
     ['@openai/codex', '0.155.0'],
     ['@google/gemini-cli', '0.60.0'],
     ['@xai-official/grok', '1.0.34'],
-    ['opencode-ai', '1.18.31'],
+    ['@opencode/cli', '2.4.4'],
     ['openclaw', '2026.9.4'],
   ]);
 
-  const attempted: string[] = [];
+  const attempted: Array<readonly string[]> = [];
   const upgrader = new ToolUpgrader({
     runNpm: async (args) => {
-      attempted.push(args[2]);
+      attempted.push(args);
       return 'ok';
     },
+    readNpmVersion: async () => '11.19.0',
     report: async () => ({
       tools: AGENT_CATALOG.map((entry) => {
         // The state comes from the versions, so the fixture exercises the same
@@ -117,10 +152,10 @@ test('upgrades every outdated tool and reports each outcome', async () => {
   const results = await upgrader.upgradeAll();
   // Only the outdated tools are touched; the current and missing ones are left alone.
   assert.deepEqual(attempted, [
-    '@anthropic-ai/claude-code@latest',
-    '@google/gemini-cli@latest',
-    'opencode-ai@latest',
-    'openclaw@latest',
+    ['i', '-g', '@anthropic-ai/claude-code@latest'],
+    ['i', '-g', '@google/gemini-cli@latest'],
+    ['i', '-g', '@opencode/cli@latest'],
+    ['i', '-g', 'openclaw@latest', '--allow-scripts=openclaw'],
   ]);
   assert.equal(results.every((result) => result.ok), true);
   assert.deepEqual(results.map((result) => result.id), ['claude', 'gemini', 'opencode', 'openclaw']);

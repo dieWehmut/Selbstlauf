@@ -27,6 +27,8 @@ export interface UpgradeResult {
 export interface ToolUpgraderOptions {
   /** Runs the npm CLI with the given arguments; overridable for tests. */
   readonly runNpm?: (args: readonly string[]) => Promise<string>;
+  /** Reads the npm CLI version so version-gated install options remain compatible. */
+  readonly readNpmVersion?: () => Promise<string>;
   /** The environment check whose scan is refreshed after an install. */
   readonly check?: EnvironmentCheck;
   /** Supplies the current report for upgradeAll; overridable for tests. */
@@ -49,16 +51,28 @@ function findEntry(id: string): AgentCatalogEntry | undefined {
  * arguments are derived from the parsed command rather than by handing the whole
  * string to a shell interpreter.
  */
-export function installArguments(entry: AgentCatalogEntry): readonly string[] {
+export function installArguments(entry: AgentCatalogEntry, npmVersion?: string): readonly string[] {
   if (entry.updateSource !== 'npm' || !/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/iu.test(entry.packageName)
-    || entry.installArgs.some((argument) => argument !== '--ignore-scripts')) {
+    || entry.installArgs.some((argument) => !['--ignore-scripts', '--allow-scripts=openclaw'].includes(argument))) {
     throw new TypeError(`catalog entry is not an npm installer: ${entry.id}`);
   }
-  return ['i', '-g', `${entry.packageName}@latest`, ...entry.installArgs];
+  const installArgs = entry.installArgs.filter((argument) => argument !== '--allow-scripts=openclaw' || supportsNpmScriptAllowlist(npmVersion));
+  return ['i', '-g', `${entry.packageName}@latest`, ...installArgs];
+}
+
+function supportsNpmScriptAllowlist(version: string | undefined): boolean {
+  // A missing version is used only for display text. Executed installs always read it first.
+  if (version === undefined) return true;
+  const match = /^v?(\d+)\.(\d+)(?:\.|$)/u.exec(version.trim());
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 11 || (major === 11 && minor >= 16);
 }
 
 export class ToolUpgrader {
   private readonly runNpm: (args: readonly string[]) => Promise<string>;
+  private readonly readNpmVersion: () => Promise<string>;
   private readonly check?: EnvironmentCheck;
   private readonly reportFn?: () => Promise<EnvironmentReport>;
   /** Tail of the install queue; serializes every install on one promise chain. */
@@ -66,6 +80,7 @@ export class ToolUpgrader {
 
   public constructor(options: ToolUpgraderOptions = {}) {
     this.runNpm = options.runNpm ?? defaultRunNpm;
+    this.readNpmVersion = options.readNpmVersion ?? defaultReadNpmVersion;
     this.check = options.check;
     this.reportFn = options.report;
   }
@@ -82,7 +97,8 @@ export class ToolUpgrader {
 
     const run = async (): Promise<UpgradeResult> => {
       try {
-        const output = await this.runNpm(installArguments(entry));
+        const npmVersion = entry.installArgs.includes('--allow-scripts=openclaw') ? await this.readNpmVersion() : undefined;
+        const output = await this.runNpm(installArguments(entry, npmVersion));
         await this.refresh();
         return { id, ok: true, output: output.trim() };
       } catch (error) {
@@ -126,4 +142,8 @@ export class ToolUpgrader {
 function defaultRunNpm(args: readonly string[]): Promise<string> {
   // A global install downloads and links the whole tree.
   return runNpmCommand(args, 600_000);
+}
+
+function defaultReadNpmVersion(): Promise<string> {
+  return runNpmCommand(['--version'], 30_000);
 }
