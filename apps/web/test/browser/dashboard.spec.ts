@@ -2,6 +2,28 @@ import { SETTINGS_SECTION_IDS } from '../../src/settings/SettingsRail';
 import { expect, test } from '@playwright/test';
 
 test.describe('Selbstlauf watchdog workbench', () => {
+  test('keeps launcher focus inside and restores the opener on Escape', async ({ page }) => {
+    await page.goto('/');
+
+    const opener = page.getByRole('button', { name: '启动智能体', exact: true });
+    await opener.focus();
+    await page.keyboard.press('Enter');
+
+    const dialog = page.getByRole('dialog', { name: '启动智能体' });
+    const close = dialog.getByRole('button', { name: '关闭启动面板' });
+    await expect(dialog).toBeVisible();
+    await expect(close).toBeFocused();
+
+    for (const key of ['Tab', 'Shift+Tab', 'Tab']) {
+      await page.keyboard.press(key);
+      await expect(close).toBeFocused();
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
+
   /** Preview data must never claim a live connection. */
   test('describes the offline preview the same way everywhere it appears', async ({ page }) => {
     await page.goto('/');

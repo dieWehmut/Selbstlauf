@@ -1,11 +1,22 @@
 import { useI18n } from '../i18n';
 import { componentError } from '../i18n/component-errors';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { CirclePlay, ExternalLink, RefreshCw, X } from 'lucide-react';
 import type { AgentApi, AgentCatalog, AgentSession, AgentTool } from '../api/agents';
 import { ToolIcon } from '../sidebar/ToolIcon';
 import { AgentInstallationDetails, installationLabel } from './AgentInstallationDetails';
 import './agents.css';
+
+const DIALOG_FOCUSABLE = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'summary',
+  '[contenteditable="true"]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
 
 export function AgentLauncher(props: {
   api: AgentApi;
@@ -31,6 +42,37 @@ export function AgentLauncher(props: {
   const mounted = useRef(true);
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  const close = () => {
+    const element = dialog.current;
+    if (typeof element?.close === 'function') element.close();
+    props.onClose();
+  };
+
+  const trapDialogFocus = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== 'Tab') return;
+    const element = dialog.current;
+    if (element === null) return;
+
+    const focusable = Array.from(element.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE))
+      .filter((candidate) => !candidate.matches(':disabled') && candidate.getClientRects().length > 0);
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (first === undefined || last === undefined) {
+      event.preventDefault();
+      element.focus();
+      return;
+    }
+
+    const active = document.activeElement;
+    if (!event.shiftKey && (active === last || !element.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && (active === first || !element.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    }
+  };
 
   const refreshCatalog = async () => {
     setRefreshing(true);
@@ -100,13 +142,13 @@ export function AgentLauncher(props: {
   };
 
   return (
-    <dialog ref={dialog} className="agent-launcher" aria-labelledby={titleId} onCancel={(event) => {
+    <dialog ref={dialog} className="agent-launcher" aria-labelledby={titleId} tabIndex={-1} onKeyDown={trapDialogFocus} onCancel={(event) => {
       event.preventDefault();
-      if (!busy) props.onClose();
+      if (!busy) close();
     }}>
       <div className="agent-launcher__head">
         <h2 id={titleId}>{t("启动智能体")}</h2>
-        <button className="icon-button" type="button" aria-label={t("关闭启动面板")} disabled={busy} onClick={props.onClose}><X size={18} /></button>
+        <button className="icon-button" type="button" aria-label={t("关闭启动面板")} disabled={busy} onClick={close}><X size={18} /></button>
       </div>
       {props.demo ? <p className="agent-help">{t("在线演示无法启动本机进程。请运行本地服务或桌面版后使用智能体窗口。")}</p> : (
         <form className="agent-launcher__form" onSubmit={(event) => { event.preventDefault(); void launch(); }}>

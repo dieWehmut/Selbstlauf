@@ -7,7 +7,7 @@ import type { AgentApi, AgentCatalog, AgentSession } from '../src/api/agents';
 const catalog: AgentCatalog = {
   platform: 'linux', defaultCwd: '/work/project', tools: [
     { id: 'claude', label: 'Claude Code', command: '/bin/claude', available: true },
-    { id: 'opencode', label: 'OpenCode', command: null, available: false, installCommand: 'npm install -g opencode-ai' },
+    { id: 'opencode', label: 'OpenCode', command: null, available: false, installCommand: 'npm install -g @opencode/cli' },
     { id: 'custom', label: '自定义智能体', command: null, available: true },
   ],
 };
@@ -44,7 +44,7 @@ describe('agent launcher', () => {
     await waitFor(() => expect(screen.getByLabelText('智能体')).toBeEnabled());
     await user.selectOptions(screen.getByLabelText('智能体'), 'opencode');
     expect(screen.getByRole('button', { name: '启动' })).toBeDisabled();
-    expect(screen.getByText('npm install -g opencode-ai')).toBeVisible();
+    expect(screen.getByText('npm install -g @opencode/cli')).toBeVisible();
     const executable = screen.getByLabelText('启动命令', { exact: true });
     await user.type(executable, '/');
     expect(executable).toBeVisible();
