@@ -1544,6 +1544,7 @@ function Test-CompactEntryRunsUnderRestrictedPolicy {
             # invisible, and the real core download would need the network.
             "`$tempDirectory = [System.IO.Path]::GetTempPath()"
             "`$tempBefore = @(Get-ChildItem -LiteralPath `$tempDirectory -Filter 'selbstlauf-compact-*.ps1' -ErrorAction SilentlyContinue).Count"
+            "`$coreTempBefore = @(Get-ChildItem -LiteralPath `$tempDirectory -Filter 'codex-compact-core-*.py' -ErrorAction SilentlyContinue).Count"
             "`$source = [System.IO.File]::ReadAllText('__ENTRY__')"
             "`$download = '`$entryText = [string](Invoke-RestMethod -Uri `$entryUrl -UseBasicParsing)'"
             "if (-not `$source.Contains(`$download)) { throw 'the compact entry point lost its download line' }"
@@ -1553,6 +1554,8 @@ function Test-CompactEntryRunsUnderRestrictedPolicy {
             "& `$block -DryRun -Config '__CONFIG__'"
             "`$tempAfter = @(Get-ChildItem -LiteralPath `$tempDirectory -Filter 'selbstlauf-compact-*.ps1' -ErrorAction SilentlyContinue).Count"
             "if (`$tempAfter -ne `$tempBefore) { throw 'the compact entry point wrote a temporary script file' }"
+            "`$coreTempAfter = @(Get-ChildItem -LiteralPath `$tempDirectory -Filter 'codex-compact-core-*.py' -ErrorAction SilentlyContinue).Count"
+            "if (`$coreTempAfter -ne `$coreTempBefore) { throw 'the compact implementation leaked a temporary Python core' }"
             "Write-Output 'RESTRICTED-OK'"
         )
         $inner = ($innerLines -join [Environment]::NewLine)
@@ -1636,6 +1639,8 @@ function Test-CompactPluginFailureIsReported {
 
     # the summary must not promise /hooks unless the plugin really installed
     Assert-True ($source.Contains('$pluginInstalled = [bool](Install-ContextHandoff)')) 'The caller does not record whether the plugin installed.'
+    Assert-True ($source.Contains('$core.Temporary')) 'The downloaded Python core is not marked for cleanup.'
+    Assert-True ($source.Contains('Remove-Item -LiteralPath $core.Path')) 'The downloaded Python core is not removed after use.'
     $dryRunSummary = $source.IndexOf('if ($DryRun) {')
     $revertSummary = $source.IndexOf('elseif ($mode -eq ''revert'')')
     Assert-True ($dryRunSummary -ge 0 -and $revertSummary -gt $dryRunSummary) 'The compact installer can claim Reverted during a dry run.'

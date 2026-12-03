@@ -100,7 +100,7 @@ function Get-CorePath {
     if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
         $local = Join-Path (Split-Path -Parent $PSScriptRoot) 'codex_compact_config.py'
         if (Test-Path -LiteralPath $local -PathType Leaf) {
-            return $local
+            return [pscustomobject]@{ Path = $local; Temporary = $false }
         }
     }
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ('codex-compact-core-' + [guid]::NewGuid().ToString('N') + '.py')
@@ -109,7 +109,7 @@ function Get-CorePath {
         throw "Downloaded the compaction core from '$CoreUrl' but it was empty."
     }
     [System.IO.File]::WriteAllText($temporary, $text, $Utf8NoBom)
-    return $temporary
+    return [pscustomobject]@{ Path = $temporary; Temporary = $true }
 }
 
 function Disable-HandoffPopups {
@@ -222,17 +222,29 @@ if ($null -eq $python) {
 }
 
 $core = Get-CorePath
-$coreArguments = @($python.Prefix) + @('-X', 'utf8', $core, $mode, '--config', $configPath)
-$ratio = $LimitRatio.ToString([System.Globalization.CultureInfo]::InvariantCulture)
-if ($DryRun) { $coreArguments += '--dry-run' }
-if ($SkipValidation) { $coreArguments += '--skip-validation' }
-if ($mode -eq 'apply') {
-    $coreArguments += @('--limit-ratio', $ratio)
-    if ($NoAutoLimit) { $coreArguments += '--no-auto-limit' }
-}
+try {
+    $coreArguments = @($python.Prefix) + @('-X', 'utf8', $core.Path, $mode, '--config', $configPath)
+    $ratio = $LimitRatio.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    if ($DryRun) { $coreArguments += '--dry-run' }
+    if ($SkipValidation) { $coreArguments += '--skip-validation' }
+    if ($mode -eq 'apply') {
+        $coreArguments += @('--limit-ratio', $ratio)
+        if ($NoAutoLimit) { $coreArguments += '--no-auto-limit' }
+    }
 
-& $python.Exe @coreArguments
-$status = Get-ChildExitCode
+    & $python.Exe @coreArguments
+    $status = Get-ChildExitCode
+}
+finally {
+    if ($core.Temporary -and (Test-Path -LiteralPath $core.Path -PathType Leaf)) {
+        try {
+            Remove-Item -LiteralPath $core.Path -Force -ErrorAction Stop
+        }
+        catch {
+            Write-Warning "Could not remove temporary compaction core '$($core.Path)': $($_.Exception.Message)"
+        }
+    }
+}
 if ($status -ne 0) {
     exit $status
 }
