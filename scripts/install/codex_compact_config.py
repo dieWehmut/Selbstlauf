@@ -383,15 +383,31 @@ class Document:
         return (b"\xef\xbb\xbf" + data) if self.bom else data
 
     def write(self, path):
-        """Replace the file atomically so a crash cannot leave it truncated."""
-        temp = path + ".compact-tmp"
-        with open(temp, "wb") as stream:
-            stream.write(self.to_bytes())
+        """Replace the file atomically with a private, same-directory temporary."""
+        directory = os.path.dirname(os.path.abspath(path))
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".codex-compact-config-", suffix=".tmp", dir=directory
+        )
         try:
-            shutil.copymode(path, temp)
-        except OSError:
-            pass
-        os.replace(temp, path)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(self.to_bytes())
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                shutil.copymode(path, temporary)
+            except OSError:
+                pass
+            os.replace(temporary, path)
+        except Exception:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            raise
 
     def headers(self):
         found = []
@@ -486,12 +502,33 @@ def drop_state(config_path):
 
 def make_backup(config_path, label="bak-compact"):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    candidate = "%s.%s-%s" % (config_path, label, stamp)
     counter = 1
-    while os.path.exists(candidate):
-        candidate = "%s.%s-%s-%d" % (config_path, label, stamp, counter)
-        counter += 1
-    shutil.copy2(config_path, candidate)
+    while True:
+        suffix = stamp if counter == 1 else "%s-%d" % (stamp, counter)
+        candidate = "%s.%s-%s" % (config_path, label, suffix)
+        try:
+            descriptor = os.open(
+                candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+            )
+            break
+        except FileExistsError:
+            counter += 1
+    try:
+        with os.fdopen(descriptor, "wb") as destination, open(config_path, "rb") as source:
+            shutil.copyfileobj(source, destination)
+            destination.flush()
+            os.fsync(destination.fileno())
+        shutil.copystat(config_path, candidate)
+    except Exception:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        try:
+            os.remove(candidate)
+        except OSError:
+            pass
+        raise
     return candidate
 
 
@@ -862,6 +899,10 @@ def cmd_apply(args):
         return 0
 
     before_ok = None if args.skip_validation else validate_text(original.text(), config)
+    if before_ok is False:
+        raise ConfigError(
+            "the original config failed validation, so it was not modified:\n%s" % config
+        )
     backup = make_backup(config)
     try:
         working.write(config)

@@ -13,15 +13,22 @@ that make that safe rather than the exact strings it prints:
 Run with:  python3 tests/test_codex_compact_config.py
 """
 
+import importlib.util
 import os
 import pathlib
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[1]
 CORE = REPOSITORY / "scripts" / "install" / "codex_compact_config.py"
+CORE_SPEC = importlib.util.spec_from_file_location("codex_compact_config", CORE)
+CORE_MODULE = importlib.util.module_from_spec(CORE_SPEC)
+assert CORE_SPEC.loader is not None
+CORE_SPEC.loader.exec_module(CORE_MODULE)
 
 # Written with escapes so the test file stays pure ASCII and cannot be
 # corrupted by a console that decodes it with a legacy code page.
@@ -242,6 +249,42 @@ class ApplyTests(PatcherTestCase):
         self.assertIn("+remote_compaction", result.stdout.replace(" ", ""))
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse((self.root / ".codex-compact-state.json").exists())
+
+    def test_atomic_config_temp_keeps_private_mode_and_cleans_up_on_failure(self):
+        self.write_config(BASIC)
+        self.config.chmod(0o600)
+        document = CORE_MODULE.Document.read(str(self.config))
+        observed = {}
+
+        def fail_before_replace(source, destination):
+            observed["mode"] = stat.S_IMODE(os.stat(source).st_mode)
+            raise OSError("simulated replace failure")
+
+        with mock.patch.object(CORE_MODULE.os, "replace", side_effect=fail_before_replace):
+            with self.assertRaises(OSError):
+                document.write(str(self.config))
+
+        self.assertEqual(observed["mode"], 0o600)
+        self.assertFalse(list(self.root.glob(".codex-compact-config-*.tmp")))
+
+    def test_invalid_original_config_is_refused_without_writing(self):
+        self.write_config(
+            'model_provider = "GW"\n'
+            'model_context_window = 100000\n'
+            'model_context_window = 200000\n'
+            '\n'
+            '[model_providers.GW]\n'
+            'base_url = "https://gw.example/v1"\n'
+        )
+        before = self.config.read_bytes()
+
+        result = self.run_core("apply", "--config", str(self.config))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("original config failed validation", result.stderr)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse((self.root / ".codex-compact-state.json").exists())
+        self.assertFalse(list(self.root.glob("config.toml.bak-compact-*")))
 
     def test_state_commit_failure_restores_the_original_config(self):
         self.write_config(BASIC)
