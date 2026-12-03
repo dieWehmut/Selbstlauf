@@ -20,6 +20,8 @@ interface ManagedSession {
   detach: () => void;
   /** Shared by concurrent end requests so only one signal sequence runs. */
   stopping: Promise<AgentSessionView> | null;
+  /** True after the backend's process and ConPTY resources were released. */
+  released: boolean;
 }
 
 export interface ManagedAgentOptions {
@@ -115,6 +117,7 @@ export class ManagedAgentSessions {
         exit: new Promise<void>((done) => { finish = done; }),
         detach: () => undefined,
         stopping: null,
+        released: false,
       };
       this.sessions.set(session.view.id, session);
       const dataListener = pty.onData((data) => {
@@ -137,6 +140,7 @@ export class ManagedAgentSessions {
         dataListener.dispose();
         exitListener.dispose();
         finish();
+        this.releasePty(session);
       });
       this.options.onSessionsChanged?.();
       return this.copyView(session);
@@ -254,6 +258,12 @@ export class ManagedAgentSessions {
 
   private copyView(session: ManagedSession): AgentSessionView {
     return { ...session.view, args: [...session.view.args] };
+  }
+
+  private releasePty(session: ManagedSession): void {
+    if (session.released) return;
+    session.released = true;
+    try { session.pty.destroy?.(); } catch { /* The process may have already closed its console. */ }
   }
 
   private kill(session: ManagedSession, signal = 'SIGHUP'): void {

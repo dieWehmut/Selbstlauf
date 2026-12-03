@@ -21,6 +21,8 @@ export interface AgentPty {
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: string): void;
+  /** node-pty exposes destroy() at runtime to close ConPTY's console worker. */
+  destroy?(): void;
   onData(listener: (data: string) => void): { dispose(): void };
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): { dispose(): void };
 }

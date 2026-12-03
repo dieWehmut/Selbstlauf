@@ -252,6 +252,28 @@ test('a failed first signal still schedules the hard-kill fallback', async (t) =
   assert.equal(service.output(session.id).session.status, 'exited');
 });
 
+test('natural PTY exit releases backend resources exactly once', async () => {
+  let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
+  let destroyed = 0;
+  const backend: AgentPtyBackend = {
+    native: true,
+    spawn: () => ({
+      pid: 4_000_031, write: () => undefined, resize: () => undefined, kill: () => undefined,
+      destroy: () => { destroyed += 1; },
+      onData: () => ({ dispose: () => undefined }),
+      onExit: (listener: typeof exitListener) => { exitListener = listener; return { dispose: () => undefined }; },
+    }),
+  };
+  const service = new ManagedAgentSessions({ backend, platform: 'linux', maxSessions: 1, defaultCwd: process.cwd() });
+  await service.launch({ tool: 'custom', command: process.execPath });
+
+  exitListener?.({ exitCode: 0 });
+  await service.stop();
+  await service.stop();
+
+  assert.equal(destroyed, 1);
+});
+
 test('abandoning a stuck window still sends a final kill and never resurrects it', async () => {
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
   const signals: string[] = [];
