@@ -81,6 +81,32 @@ Assert-True ($release -match 'skipping the in-place upgrade check') 'the upgrade
 $skipExits = ([regex]::Matches($release, 'skipping the in-place upgrade check[\s\S]{0,400}?exit 0')).Count
 Assert-True ($skipExits -ge 2) "both skip paths exit 0 (found $skipExits)"
 
+# The Windows jobs must be bounded so a stuck process cannot consume the default six-hour
+# runner limit. Both jobs run npm installs and desktop builds, so keep the same reviewed budget.
+function Get-WorkflowJobBody {
+    param([string]$Workflow, [string]$JobName)
+    $pattern = '(?ms)^  ' + [regex]::Escape($JobName) + ':\s*\r?\n(?<Body>.*?)(?=^  [^:\r\n]+:\s*(?:\r?\n|$)|\z)'
+    $match = [regex]::Match($Workflow, $pattern)
+    if (-not $match.Success) { return '' }
+    return $match.Groups['Body'].Value
+}
+
+foreach ($jobName in 'test', 'package') {
+    $job = Get-WorkflowJobBody -Workflow $release -JobName $jobName
+    Assert-True ($job -match '(?m)^    runs-on: windows-latest\s*$') "the $jobName job runs on Windows"
+    Assert-True ($job -match '(?m)^    timeout-minutes: 20\s*$') "the $jobName job has a 20-minute timeout"
+}
+
+Assert-True ($release -match '(?ms)^      - name: Upload installers\r?\n        uses: actions/upload-artifact@v4\r?\n        with:\r?\n(?:          [^\r\n]+\r?\n)*?          retention-days: 3\s*$') 'the installer artifact is retained for three days'
+
+# Keep the desktop tests serial and make leaks visible. Forced exit would hide a lifecycle leak
+# instead of validating that the real shutdown path releases the process.
+$desktopPackagePath = Join-Path $script:RepositoryRoot 'apps/desktop/package.json'
+$desktopPackage = Get-Content -LiteralPath $desktopPackagePath -Raw | ConvertFrom-Json
+$desktopTestCommand = [string]$desktopPackage.scripts.test
+Assert-True ($desktopTestCommand -match 'node --test --test-concurrency=1') 'desktop Node tests remain serial'
+Assert-True ($desktopTestCommand -notmatch '--test-force-exit') 'desktop Node tests do not force exit past lifecycle cleanup'
+
 Write-Host ''
 if ($script:Failures -gt 0) {
     Write-Host "$($script:Failures) release workflow check(s) failed."
