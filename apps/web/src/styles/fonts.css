@@ -5,6 +5,25 @@
   font-style: normal;
   font-display: swap;
 }
+/* The monospace family is split by Unicode range. Latin keeps the platform's
+   Cascadia/Consolas/DejaVu choice, while CJK goes straight to the bundled font.
+   A single ordered list was not enough at 10px: Chromium selected DejaVu Sans
+   Mono for the whole run and painted .notdef boxes instead of walking to LXGW. */
+@font-face {
+  font-family: 'Selbstlauf Mono';
+  src: local('Cascadia Mono'), local('Cascadia Code'), local('Consolas'), local('DejaVu Sans Mono');
+  font-weight: 400;
+  font-style: normal;
+  unicode-range: U+0000-2E7F, U+FE00-FE0F, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Selbstlauf Mono';
+  src: url('../assets/fonts/LXGWWenKai-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2E80-2FFF, U+3000-303F, U+3040-30FF, U+3100-312F, U+31A0-31BF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-2FA1F;
+}
 :root { --font-family-base: 'LXGW WenKai', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif; }
 html, body, #root { font-family: var(--content-font, var(--font-family-base)); }
 button, input, textarea, select { font-family: var(--ui-font, var(--font-family-base)); }
