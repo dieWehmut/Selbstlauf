@@ -1,0 +1,9 @@
+Source: https://github.com/lxgw/LxgwWenKai/blob/v1.522/fonts/TTF/LXGWWenKai-Regular.ttf
+Source SHA-256: 151210456c0e832ea63f17b463b838b783da0d37678bd16b27836c9a9b05d0e3
+Version: 1.522
+Generator: python -m pip install fonttools==4.61.1 brotli==1.2.0
+Command: PYFTSUBSET=pyftsubset FONTTOOLS_PYTHON=python3 node scripts/build-font-subset.mjs
+FONTTOOLS_PYTHON must have the same packages for the cmap verification.
+The complete TTF remains the local and packaged application font.
+Pages uses three disjoint WOFF2 subsets covering the source cmap exactly.
+Both derived fonts retain the LXGW WenKai family, copyright and OFL metadata.
