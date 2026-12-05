@@ -28,6 +28,26 @@ async function section(page: Page, name: string) {
   await expect(page.locator('.settings-content h2').first()).toBeVisible();
 }
 
+test('loads the UI font subset without sacrificing the complete font fallback', async ({ page }) => {
+  const fonts: Array<{ readonly url: string; readonly bytes: number }> = [];
+  page.on('response', async (response) => {
+    if (!response.url().includes('LXGWWenKai')) return;
+    const bytes = Number((await response.headerValue('content-length')) ?? (await response.body()).byteLength);
+    fonts.push({ url: response.url(), bytes });
+  });
+  await page.goto('/');
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.evaluate(() => document.fonts.check('16px "LXGW WenKai"', '进程监控'))).toBe(true);
+  expect(fonts.filter((font) => font.url.includes('Web-'))).toHaveLength(1);
+  expect(fonts.filter((font) => font.url.includes('Web-'))[0]?.bytes).toBeLessThan(400_000);
+  expect(fonts.filter((font) => !font.url.includes('Web-'))).toHaveLength(0);
+  await page.evaluate(() => document.fonts.load('16px "LXGW WenKai"', '龘'));
+  expect(fonts.some((font) => font.url.includes('CJK-'))).toBe(true);
+  const license = await page.request.get('/Selbstlauf/LXGWWenKai-OFL.txt');
+  expect(license.ok()).toBe(true);
+  expect(await license.text()).toContain('SIL OPEN FONT LICENSE Version 1.1');
+});
+
 test('production subpath loads all settings at desktop, tablet and mobile widths', async ({ page }) => {
   const errors: string[] = [];
   const apiRequests: string[] = [];

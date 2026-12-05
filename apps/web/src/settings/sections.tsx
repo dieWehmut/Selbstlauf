@@ -542,6 +542,8 @@ export function AccountSection(props: {
         </a>
         <a className="button button--secondary" href={`${PROJECT_URL}/releases`} target="_blank" rel="noreferrer">
           <ScrollText size={16} />{t("更新日志")}</a>
+        <a className="button button--secondary" href={`${import.meta.env.BASE_URL}LXGWWenKai-OFL.txt`} target="_blank" rel="noreferrer">
+          <ScrollText size={16} />{t("字体许可")}</a>
       </div>
       <div className="pref-rows">
         <div className="pref-row">

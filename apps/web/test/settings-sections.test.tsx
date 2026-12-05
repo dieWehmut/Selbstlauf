@@ -258,9 +258,10 @@ describe('AccountSection', () => {
     expect(screen.getByText('版本 1.4.2')).toHaveClass('state-chip--ready');
 
     const links = screen.getAllByRole('link');
-    expect(links).toHaveLength(3);
+    expect(links).toHaveLength(4);
     const hrefs = links.map((link) => link.getAttribute('href')).sort();
     expect(hrefs).toEqual([
+      '/LXGWWenKai-OFL.txt',
       'https://github.com/dieWehmut/Selbstlauf',
       'https://github.com/dieWehmut/Selbstlauf',
       'https://github.com/dieWehmut/Selbstlauf/releases',
@@ -273,6 +274,7 @@ describe('AccountSection', () => {
     expect(screen.getByRole('link', { name: /官方网站/ })).toHaveAttribute('href', 'https://github.com/dieWehmut/Selbstlauf');
     expect(screen.getByRole('link', { name: /GitHub/ })).toHaveAttribute('href', 'https://github.com/dieWehmut/Selbstlauf');
     expect(screen.getByRole('link', { name: /更新日志/ })).toHaveAttribute('href', 'https://github.com/dieWehmut/Selbstlauf/releases');
+    expect(screen.getByRole('link', { name: /字体许可/ })).toHaveAttribute('href', '/LXGWWenKai-OFL.txt');
 
     // No fabricated update source: neither a strip nor a check button exists.
     expect(screen.queryByText(/新版本/)).not.toBeInTheDocument();
