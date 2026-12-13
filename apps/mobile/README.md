@@ -131,3 +131,7 @@ python scripts/mobile/generate-icon-assets.py
 ```
 
 脚本生成五套密度的普通、圆形、自适应前景图及背景色，重复执行输出一致。修改源图时，需同时运行桌面端 `scripts/desktop/generate-icon-assets.ps1` 并更新启动图。然后重新构建并安装 APK，启动器才会显示新图标。
+
+## 模拟器联调记录
+
+2026-12-13 在 Windows Android SDK 的 API 37 模拟器安装 debug APK 与测试 APK，由 WSL 的 `mobile-android-live.mjs` 调用 Windows ADB。4 项原生测试通过。发现的会话为专用测试数据，两个 Bash PTY 在电脑实际运行。网关断开与恢复、Activity 重建后，电脑侧核对 A 终端只执行一次，B 终端没有执行。另行检查了常规 CLI 在 `127.0.0.1:48921` 的启动和短码生成。本次没有操作个人会话，也没有验证实体手机的 Wi-Fi 连接。
