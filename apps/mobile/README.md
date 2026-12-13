@@ -5,11 +5,12 @@
 ## 功能
 
 - 保存多台电脑地址，使用电脑显示的十分钟一次性配对码建立连接。
-- Android 原生版本把 bearer token 加密保存在 Android Keystore；地址和设备名称只保存在普通偏好中。
+- Android 原生版本使用 Android Keystore 中的密钥加密 bearer token。普通偏好保存电脑地址、名称、当前目标标识和待核对的输入请求 ID，不保存命令文本、终端输出或配对码。
 - “控制台”显示看门狗、发现会话和托管智能体窗口状态，可启动或停止看门狗。
 - “会话”按 Windows / WSL 与项目根目录分组，可读取记录、暂停、恢复、聚焦电脑窗口并发送提示。
 - “智能体”可在电脑真实目录中启动已安装的预设智能体，用 xterm 显示 ANSI/VT 终端、自动同步尺寸、输入、中断、结束和删除窗口。
-- 网络中断时轮询保留游标并重试；401 会停止重试并要求重新配对。
+- 断线时保留终端输出游标，重连只重试读取。重开应用会核对电脑、会话 ID、进程和启动时间，并从电脑重读可用输出。发现会话还会核对线程 ID。原目标消失或不唯一时需要手动重选。主动返回列表会取消自动恢复。401 会停止重试并要求重新配对。
+- 同一次终端输入的请求 ID 在该托管窗口内去重。手机未收到回执时会暂停输入，核对电脑上的输出和当前命令行后再清除手机草稿。清除草稿不会撤销已送达电脑的内容。此能力要求电脑端同步更新，电脑上的托管进程和输出缓冲区随服务进程结束而释放。
 
 ## 开发
 
@@ -40,7 +41,7 @@ npm run dev --workspace @ai-cli-bypass/mobile
 
 ## 原生验证
 
-需要 Java 21、Android SDK 36 和已连接的 Android 设备。在仓库根目录运行：
+需要 Java 21、Android SDK 36 和专用测试模拟器。原生测试使用独立 WebView 配置目录，要求模拟器 API 28 或更高。在仓库根目录运行：
 
 ```sh
 npm run test:android --workspace @ai-cli-bypass/mobile
@@ -49,6 +50,56 @@ npm run test:android --workspace @ai-cli-bypass/mobile
 原生测试验证 APK 内的凭据桥接、Keystore 密文及活动重建、无 CORS 原生 HTTP、主题保存。`pairedAppControlsDesktopSessionsAndRealShell` 需要通过 instrumentation 参数 `gateway` 与 `code` 指定一次性测试服务；不提供参数时该远控测试会跳过，不能用其证明远控验收。
 
 Debug APK 位于 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`。它用于本机测试；发布版本需要自行配置签名。
+
+### WSL 启动电脑后端，Windows 单独运行模拟器测试
+
+在 WSL 仓库根目录使用已安装的 Node 22 和工作区依赖。以下命令串行测试和构建手机前端，复制资源到 Android 工程，再用随机回环端口测试电脑端。自测不需要模拟器，不占用固定端口或配对码文件。
+
+```sh
+npm run build --workspace @ai-cli-bypass/cli
+npm run test --workspace @ai-cli-bypass/mobile -- --maxWorkers=1 --minWorkers=1
+npm run sync --workspace @ai-cli-bypass/mobile
+node scripts/verify/mobile-android-backend.mjs --self-test
+```
+
+Windows 从同一份已同步的 `apps/mobile/android` 工程构建并安装两个 APK。以下 PowerShell 示例的序列号必须对应专用模拟器。
+
+```powershell
+$serial = 'emulator-5554'
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=1
+adb -s $serial install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s $serial install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+临验前在 WSL 仓库根目录启动独立后端，保留前台进程。
+
+```sh
+node scripts/verify/mobile-android-backend.mjs
+```
+
+看到 `Native QA ready` 后，网关在 `127.0.0.1:18083` 等待配对。一次性配对码只写入 `/tmp/orchester-selbstlauf-android.code`，权限为 `0600`，十分钟内使用。每轮测试或过期后按 Ctrl+C 停止并重新启动，获得全新的临时项目和配对码。正常退出会清理本轮创建的项目、Shell、监听和码文件。
+
+Windows PowerShell 从运行后端的同一 WSL 发行版静默读取配对码。示例使用默认发行版，其他发行版需给 `wsl.exe` 加 `-d <发行版>`。不要开启命令跟踪或输出变量值。
+
+```powershell
+$code = (wsl.exe --exec cat /tmp/orchester-selbstlauf-android.code).Trim()
+if ($code -notmatch '^[0-9]{6}$') { throw '未读取到一次性配对码' }
+adb -s $serial reverse --no-rebind tcp:18083 tcp:18083
+if ($LASTEXITCODE -ne 0) { throw '未建立测试端口映射' }
+try {
+    adb -s $serial shell am instrument -w -r `
+        -e class 'de.diewehmut.selbstlauf.NativeBridgeTest#pairedAppControlsDesktopSessionsAndRealShell' `
+        -e gateway http://127.0.0.1:18083 -e code $code -e script_timeout_ms 30000 `
+        de.diewehmut.selbstlauf.test/androidx.test.runner.AndroidJUnitRunner
+} finally {
+    Remove-Variable code
+    adb -s $serial reverse --remove tcp:18083
+}
+```
+
+单项测试应有该方法的 `INSTRUMENTATION_STATUS_CODE: 0` 和 `OK (1 test)`。将类名后的 `#方法名` 去掉可运行全部四项。假设跳过（`-4`）、崩溃或失败均不计通过。
+
+测试会暂停和恢复模拟发现会话。实际输入使用临时项目内的两个电脑托管 Bash PTY，禁用用户启动文件和 Shell 历史。手机选第二个窗口 A，双击提交 `./mark`。网关会断开约五秒，期间 Shell 继续工作。重连和 Activity 重建后检查同一窗口的输出，再执行 `./check` 读取电脑上的计数，期望 `QA-A-A1-B0`。随后检查 B 没有命令，手机另行启动、结束并删除第三个 Shell。停止后端时应看到 `PASS computer PTY evidence A=1 and B=0`。该测试不启动真实 Codex，也不验证物理手机、跨网连接或电脑服务进程重启。
 
 ## Android Studio 本机测试
 
@@ -64,10 +115,9 @@ WSL 工程可用 WSL 内的 Android Studio、Java 和 SDK 直接运行。Windows
 
 ```sh
 ANDROID_SERIAL=emulator-5554 node scripts/verify/mobile-android-live.mjs
-# The verifier clears app data before instrumentation so repeated runs start clean.
 ```
 
-`SELBSTLAUF_ADB` 可指定 adb 可执行文件，WSL 可使用 Windows SDK 的 `adb.exe`。旅程使用独立状态目录、模拟发现会话和真实主机 Shell PTY；结束后关闭网关、删除测试状态并移除端口反向映射，不更改现有桌面配置。
+`SELBSTLAUF_ADB` 可指定 adb 可执行文件。完整脚本在 Linux 或 WSL 上运行，自动使用随机回环端口和上述临时后端，要求四项测试全部通过且电脑端计数正确。它只接受模拟器序列号，保留现有应用数据，退出时关闭测试网关并移除本次反向映射。
 
 ## 应用图标
 
