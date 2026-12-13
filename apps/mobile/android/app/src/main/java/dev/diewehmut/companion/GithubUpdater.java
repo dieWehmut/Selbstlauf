@@ -1,19 +1,48 @@
 package dev.diewehmut.companion;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathMeasure;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.text.format.Formatter;
+import android.util.DisplayMetrics;
 import android.util.Log;
-import android.widget.ProgressBar;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import androidx.core.content.FileProvider;
 
@@ -34,6 +63,7 @@ import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Executors;
@@ -350,6 +380,7 @@ public final class GithubUpdater {
         final String repo;
         final File directory;
         AlertDialog dialog;
+        Ui ui;
         File file;
         volatile boolean closed;
         boolean resumed = true;
@@ -372,15 +403,15 @@ public final class GithubUpdater {
                 Release release = GITHUB.latest(repo, bytes -> checkCancelled());
                 post(() -> {
                     if (release.code <= installed.code) {
-                        message("已是最新版本", "当前版本 " + installed.version + "，无需更新。");
+                        ui.success("已是最新版本", "当前版本 " + installed.version + "，无需更新。",
+                                new Action("知道了", true, Flow.this::close));
                     } else {
-                        show(new AlertDialog.Builder(activity)
-                                .setTitle("发现新版本 " + release.version)
-                                .setMessage("当前版本 " + installed.version + "\n从 GitHub 下载 "
+                        ui.discovery("发现新版本 " + release.version,
+                                "当前版本 " + installed.version + "\n从 GitHub 下载 "
                                         + Formatter.formatFileSize(activity, release.size)
-                                        + "，校验通过后由系统确认覆盖安装，保留应用数据。")
-                                .setPositiveButton("下载更新", (d, w) -> beginDownload(release))
-                                .setNegativeButton("暂不更新", (d, w) -> close()));
+                                        + "，校验通过后由系统确认覆盖安装，保留应用数据。",
+                                new Action("下载更新", true, () -> beginDownload(release)),
+                                new Action("暂不更新", false, Flow.this::close));
                     }
                 });
             });
@@ -391,7 +422,7 @@ public final class GithubUpdater {
         }
 
         private void beginDownload(Release release) {
-            ProgressBar bar = progress("下载更新 " + release.version, "正在获取校验文件…", false);
+            ProgressView bar = progress("下载更新 " + release.version, "正在获取校验文件…", true);
             background("更新失败", () -> {
                 if (!directory.isDirectory() && !directory.mkdirs()) {
                     throw new UpdateException("无法创建更新目录，请检查可用存储空间。");
@@ -404,9 +435,15 @@ public final class GithubUpdater {
                         if (percent > lastPercent) {
                             lastPercent = percent;
                             post(() -> {
-                                bar.setProgress(percent);
                                 if (percent > 0) {
-                                    dialog.setMessage(percent == 100 ? "正在校验安装包和签名…" : "正在下载 " + percent + "%");
+                                    bar.setIndeterminate(false);
+                                    bar.setProgressSmooth(percent);
+                                    if (percent == 100) {
+                                        bar.setIndeterminate(true);
+                                        ui.updateText("正在校验安装包和签名…");
+                                    } else {
+                                        ui.updateText("正在下载 " + percent + "%");
+                                    }
                                 }
                             });
                         }
@@ -433,7 +470,7 @@ public final class GithubUpdater {
                     else if (error instanceof JSONException) detail = "无法解析 GitHub 发布信息，请稍后再试。";
                     else if (error instanceof IOException) detail = "请检查网络连接和可用存储空间，然后重试。";
                     else detail = "无法读取或验证应用信息，请稍后再试。";
-                    post(() -> message(title, detail));
+                    post(() -> ui.error(title, detail, new Action("知道了", true, Flow.this::close)));
                 }
             });
         }
@@ -450,27 +487,46 @@ public final class GithubUpdater {
             });
         }
 
-        private void show(AlertDialog.Builder builder) {
-            if (dialog != null) dialog.dismiss();
-            dialog = builder.setOnCancelListener(d -> close()).create();
+        /** Shows a card dialog, keeping the platform window open/close animation. */
+        private void show(DialogSpec spec) {
+            if (dialog != null) {
+                dialog.setOnCancelListener(null);
+                dialog.setOnDismissListener(null);
+                dialog.dismiss();
+            }
+            if (ui != null) ui.stop();
+            dialog = new AlertDialog.Builder(activity).create();
             dialog.setCanceledOnTouchOutside(false);
+            dialog.setOnCancelListener(d -> close());
+            // Route BACK through close() so the card exit and the platform window animation both play.
+            dialog.setOnKeyListener((d, keyCode, event) -> {
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                    close();
+                    return true;
+                }
+                return false;
+            });
+            ui = new Ui(this, spec);
+            dialog.setView(ui.root);
             dialog.show();
+            Window window = dialog.getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+                window.setDimAmount(spec.error ? 0.5f : 0.42f);
+                int avail = activity.getResources().getDisplayMetrics().widthPixels - dp(32);
+                window.setLayout(Math.min(dp(400), avail), ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            ui.enter(spec);
         }
 
-        private ProgressBar progress(String title, String text, boolean indeterminate) {
-            ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-            int inset = Math.round(24 * activity.getResources().getDisplayMetrics().density);
-            bar.setPadding(inset, 0, inset, inset / 2);
-            bar.setMax(100);
-            bar.setIndeterminate(indeterminate);
-            show(new AlertDialog.Builder(activity).setTitle(title).setMessage(text).setView(bar)
-                    .setNegativeButton("取消", (d, w) -> close()));
-            return bar;
+        private ProgressView progress(String title, String text, boolean indeterminate) {
+            show(new DialogSpec(title, text, DialogSpec.Kind.PROGRESS, indeterminate,
+                    new Action("取消", false, Flow.this::close)));
+            return ui.bar;
         }
 
-        private void message(String title, String text) {
-            show(new AlertDialog.Builder(activity).setTitle(title).setMessage(text)
-                    .setPositiveButton("知道了", (d, w) -> close()));
+        private int dp(int value) {
+            return Math.round(value * activity.getResources().getDisplayMetrics().density);
         }
 
         @SuppressWarnings("deprecation")
@@ -487,10 +543,9 @@ public final class GithubUpdater {
                 activity.startActivity(settings);
                 pendingInstall = true;
             } catch (RuntimeException error) {
-                show(new AlertDialog.Builder(activity).setTitle("请手动授权")
-                        .setMessage("请在系统设置中允许安装未知来源的应用，再返回此处继续安装。")
-                        .setPositiveButton("继续安装", (d, w) -> install())
-                        .setNegativeButton("取消", (d, w) -> close()));
+                ui.info("请手动授权", "请在系统设置中允许安装未知来源的应用，再返回此处继续安装。",
+                        new Action("继续安装", true, this::install),
+                        new Action("取消", false, Flow.this::close));
             }
         }
 
@@ -503,14 +558,13 @@ public final class GithubUpdater {
             try {
                 if (!allowed()) {
                     String setting = Build.VERSION.SDK_INT >= 26 ? "允许此来源安装应用" : "安全设置中的「未知来源」";
-                    show(new AlertDialog.Builder(activity).setTitle("需要安装权限")
-                            .setMessage("安装包已通过校验。请开启" + setting + "，返回后将继续安装。")
-                            .setPositiveButton("前往设置", (d, w) -> openSettings())
-                            .setNegativeButton("取消", (d, w) -> close()));
+                    ui.info("需要安装权限", "安装包已通过校验。请开启" + setting + "，返回后将继续安装。",
+                            new Action("前往设置", true, this::openSettings),
+                            new Action("取消", false, Flow.this::close));
                     return;
                 }
                 if (!file.isFile()) {
-                    message("安装包已失效", "请重新检查更新并下载。");
+                    ui.error("安装包已失效", "请重新检查更新并下载。", new Action("知道了", true, Flow.this::close));
                     return;
                 }
                 Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".companion.update", file);
@@ -525,7 +579,8 @@ public final class GithubUpdater {
                 close();
             } catch (RuntimeException error) {
                 WORKER.execute(this::discard);
-                message("无法启动安装", "请检查系统安装程序和安装未知应用权限，然后重试。");
+                ui.error("无法启动安装", "请检查系统安装程序和安装未知应用权限，然后重试。",
+                        new Action("知道了", true, Flow.this::close));
             }
         }
 
@@ -539,7 +594,19 @@ public final class GithubUpdater {
             closed = true;
             running = false;
             activity.getApplication().unregisterActivityLifecycleCallbacks(this);
-            if (dialog != null) dialog.dismiss();
+            if (dialog != null) {
+                dialog.setOnCancelListener(null);
+                AlertDialog closing = dialog;
+                dialog = null;
+                if (ui != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                    // Fade the card first, then dismiss so the system window exit animation still runs.
+                    ui.exit(closing::dismiss);
+                } else {
+                    if (ui != null) ui.stop();
+                    closing.dismiss();
+                }
+                ui = null;
+            }
             WORKER.execute(this::discard);
         }
 
@@ -564,5 +631,647 @@ public final class GithubUpdater {
         @Override public void onActivityStarted(Activity a) {}
         @Override public void onActivityStopped(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
+    }
+
+    /** A card button. The flow supplies the exact label and action; the UI never rewrites them. */
+    private static final class Action {
+        final String label;
+        final boolean primary;
+        final Runnable run;
+
+        Action(String label, boolean primary, Runnable run) {
+            this.label = label;
+            this.primary = primary;
+            this.run = run;
+        }
+    }
+
+    private static final class DialogSpec {
+        enum Kind { PROGRESS, DISCOVERY, SUCCESS, ERROR, INFO }
+
+        final String title;
+        final String text;
+        final Kind kind;
+        final boolean indeterminate;
+        final boolean error;
+        final Action[] actions;
+
+        DialogSpec(String title, String text, Kind kind, boolean indeterminate, Action... actions) {
+            this.title = title;
+            this.text = text;
+            this.kind = kind;
+            this.indeterminate = indeterminate;
+            this.error = kind == Kind.ERROR;
+            this.actions = actions;
+        }
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (alpha << 24);
+    }
+
+    /**
+     * Card-style dialog content built from framework views only, so all four companion apps can
+     * share it without resources, AndroidX widgets or an application class. Colors follow the
+     * host theme accent and the system night mode; motion honours the animator duration scale.
+     */
+    private static final class Ui {
+        final Flow flow;
+        final Activity activity;
+        final boolean night;
+        final boolean reducedMotion;
+        final ScrollView root;
+        final TextView titleView;
+        final TextView body;
+        final LinearLayout buttonsView;
+        final IconView icon;
+        ProgressView bar;
+        private final ArrayList<View> animated = new ArrayList<>();
+        private final int tone;
+
+        Ui(Flow flow, DialogSpec spec) {
+            this.flow = flow;
+            this.activity = flow.activity;
+            night = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+            reducedMotion = Settings.Global.getFloat(activity.getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+            int accent = accent();
+            tone = spec.kind == DialogSpec.Kind.ERROR ? (night ? 0xFFF28B82 : 0xFFB3261E)
+                    : spec.kind == DialogSpec.Kind.SUCCESS ? (night ? 0xFF81C995 : 0xFF1E8E3E) : accent;
+            int surface = night ? 0xFF20242B : 0xFFFFFFFF;
+            int onSurface = night ? 0xFFE8EAF0 : 0xFF1B1D21;
+            int onSurfaceVariant = night ? 0xFFAEB4BF : 0xFF4A4E57;
+            int outline = night ? 0x1FFFFFFF : 0x14000000;
+
+            DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+            boolean landscape = activity.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+            boolean compact = landscape && dm.heightPixels < dp(430);
+            boolean stack = dm.widthPixels < dp(360) || compact;
+            int pad = dp(compact ? 16 : 22);
+
+            LinearLayout card = new LinearLayout(activity);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(pad, pad, pad, dp(compact ? 14 : 18));
+
+            LinearLayout header = new LinearLayout(activity);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            int iconSize = dp(compact ? 36 : 44);
+            icon = new IconView(activity, spec.kind, tone, night, reducedMotion);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            header.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+            titleView = new TextView(activity);
+            titleView.setText(spec.title);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 17 : 19);
+            titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            titleView.setTextColor(onSurface);
+            titleView.setMaxLines(2);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            titleView.setPadding(dp(14), 0, 0, 0);
+            header.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            body = new TextView(activity);
+            body.setText(spec.text);
+            body.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 14 : 15);
+            body.setTextColor(onSurfaceVariant);
+            body.setLineSpacing(dp(3), 1f);
+            body.setPadding(0, dp(compact ? 10 : 14), 0, 0);
+            if (spec.kind == DialogSpec.Kind.PROGRESS) {
+                body.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            }
+            card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            if (spec.kind == DialogSpec.Kind.PROGRESS) {
+                bar = new ProgressView(activity, tone, night, reducedMotion);
+                bar.icon = icon;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+                lp.topMargin = dp(compact ? 12 : 16);
+                card.addView(bar, lp);
+                bar.setIndeterminate(spec.indeterminate);
+            }
+
+            buttonsView = new LinearLayout(activity);
+            buttonsView.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            buttonsView.setGravity(stack ? Gravity.CENTER_HORIZONTAL : Gravity.END);
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bp.topMargin = dp(compact ? 14 : 20);
+            ArrayList<TextView> built = new ArrayList<>();
+            for (Action action : spec.actions) built.add(button(action, stack));
+            if (stack) {
+                // Primary first on narrow or short screens so the main action stays reachable.
+                for (TextView v : built) if (((Action) v.getTag()).primary) addButton(v, true);
+                for (TextView v : built) if (!((Action) v.getTag()).primary) addButton(v, true);
+            } else {
+                for (TextView v : built) if (!((Action) v.getTag()).primary) addButton(v, false);
+                for (TextView v : built) if (((Action) v.getTag()).primary) addButton(v, false);
+            }
+            card.addView(buttonsView, bp);
+
+            root = new ScrollView(activity);
+            root.setFillViewport(true);
+            root.setVerticalScrollBarEnabled(false);
+            root.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(surface);
+            background.setCornerRadius(dp(22));
+            background.setStroke(Math.max(1, dp(1) / 2), outline);
+            root.setBackground(background);
+            root.setElevation(dp(10));
+            root.setClipToOutline(true);
+            root.addView(card, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            animated.add(titleView);
+            animated.add(body);
+            animated.add(buttonsView);
+            animated.add(icon);
+            if (bar != null) animated.add(bar);
+        }
+
+        private void addButton(TextView v, boolean stack) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    stack ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (stack) {
+                if (buttonsView.getChildCount() > 0) lp.topMargin = dp(8);
+            } else if (buttonsView.getChildCount() > 0) {
+                lp.leftMargin = dp(10);
+            }
+            buttonsView.addView(v, lp);
+        }
+
+        private TextView button(Action action, boolean stack) {
+            TextView v = new TextView(activity);
+            v.setTag(action);
+            v.setText(action.label);
+            v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            v.setGravity(Gravity.CENTER);
+            v.setSingleLine(true);
+            v.setEllipsize(TextUtils.TruncateAt.END);
+            v.setMinHeight(dp(44));
+            v.setPadding(dp(18), dp(10), dp(18), dp(10));
+            GradientDrawable shape = new GradientDrawable();
+            shape.setCornerRadius(dp(22));
+            int ripple;
+            if (action.primary) {
+                shape.setColor(tone);
+                boolean lightTone = luminance(tone) > 150;
+                v.setTextColor(lightTone ? 0xFF1B1D21 : 0xFFFFFFFF);
+                ripple = lightTone ? 0x26000000 : 0x33FFFFFF;
+            } else {
+                shape.setColor(Color.TRANSPARENT);
+                shape.setStroke(Math.max(1, dp(1)), night ? 0x33FFFFFF : 0x1F000000);
+                v.setTextColor(tone);
+                ripple = withAlpha(tone, 0x2E);
+            }
+            GradientDrawable mask = new GradientDrawable();
+            mask.setColor(Color.WHITE);
+            mask.setCornerRadius(dp(22));
+            v.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), shape, mask));
+            v.setClickable(true);
+            v.setFocusable(true);
+            v.setOnClickListener(view -> {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                action.run.run();
+            });
+            if (!reducedMotion) {
+                v.setOnTouchListener((view, event) -> {
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(110)
+                                    .setInterpolator(new DecelerateInterpolator()).start();
+                            break;
+                        case MotionEvent.ACTION_UP:
+                        case MotionEvent.ACTION_CANCEL:
+                            view.animate().scaleX(1f).scaleY(1f).setDuration(160)
+                                    .setInterpolator(new DecelerateInterpolator()).start();
+                            break;
+                    }
+                    return false;
+                });
+            }
+            animated.add(v);
+            return v;
+        }
+
+        void success(String title, String text, Action... actions) {
+            flow.show(new DialogSpec(title, text, DialogSpec.Kind.SUCCESS, false, actions));
+        }
+
+        void error(String title, String text, Action... actions) {
+            flow.show(new DialogSpec(title, text, DialogSpec.Kind.ERROR, false, actions));
+        }
+
+        void info(String title, String text, Action... actions) {
+            flow.show(new DialogSpec(title, text, DialogSpec.Kind.INFO, false, actions));
+        }
+
+        void discovery(String title, String text, Action... actions) {
+            flow.show(new DialogSpec(title, text, DialogSpec.Kind.DISCOVERY, false, actions));
+        }
+
+        void updateText(String text) {
+            body.setText(text);
+        }
+
+        void enter(DialogSpec spec) {
+            icon.startReveal(spec.kind == DialogSpec.Kind.ERROR, spec.kind == DialogSpec.Kind.SUCCESS);
+            if (reducedMotion) return;
+            root.setAlpha(0f);
+            root.setTranslationY(dp(14));
+            root.setScaleX(0.96f);
+            root.setScaleY(0.96f);
+            root.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(230).setInterpolator(new DecelerateInterpolator()).start();
+            View[] stagger = {titleView, body, buttonsView};
+            for (int i = 0; i < stagger.length; i++) {
+                stagger[i].setAlpha(0f);
+                stagger[i].animate().alpha(1f).setStartDelay(60 + i * 45L).setDuration(200)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            }
+        }
+
+        /** Fades the card, then dismisses so the platform window exit animation still plays. */
+        void exit(Runnable done) {
+            icon.stop();
+            if (bar != null) bar.stop();
+            if (reducedMotion) {
+                done.run();
+                return;
+            }
+            boolean[] fired = new boolean[1];
+            Runnable once = () -> {
+                if (!fired[0]) {
+                    fired[0] = true;
+                    done.run();
+                }
+            };
+            root.postDelayed(once, 260);
+            root.animate().alpha(0f).translationY(dp(10)).scaleX(0.97f).scaleY(0.97f)
+                    .setDuration(150).setInterpolator(new AccelerateDecelerateInterpolator())
+                    .withEndAction(once).start();
+        }
+
+        void stop() {
+            icon.stop();
+            if (bar != null) bar.stop();
+            root.animate().cancel();
+            for (View v : animated) v.animate().cancel();
+        }
+
+        private int accent() {
+            TypedValue tv = new TypedValue();
+            int id = activity.getResources().getIdentifier("colorAccent", "attr", activity.getPackageName());
+            if (id != 0 && activity.getTheme().resolveAttribute(id, tv, true)
+                    && tv.type >= TypedValue.TYPE_FIRST_COLOR_INT && tv.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+                return tv.data;
+            }
+            if (activity.getTheme().resolveAttribute(android.R.attr.colorAccent, tv, true)
+                    && tv.type >= TypedValue.TYPE_FIRST_COLOR_INT && tv.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+                return tv.data;
+            }
+            return night ? 0xFF8AB4F8 : 0xFF1A73E8;
+        }
+
+        private static int luminance(int color) {
+            return (int) (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color));
+        }
+
+        private int dp(float value) {
+            return Math.round(value * activity.getResources().getDisplayMetrics().density);
+        }
+    }
+
+    /** Circular badge whose glyph is revealed with a trimmed-path draw, plus a progress ring. */
+    private static final class IconView extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path glyph;
+        private final Path drawn = new Path();
+        private final PathMeasure measure = new PathMeasure();
+        private final RectF arc = new RectF();
+        private final DialogSpec.Kind kind;
+        private final int tone;
+        private final boolean night;
+        private final boolean reducedMotion;
+        private final float[] contourLengths;
+        private final float totalLength;
+        private float reveal;
+        private float progress;
+        private float spin;
+        private boolean indeterminate;
+        private ValueAnimator revealAnim;
+        private ValueAnimator spinAnim;
+        private ValueAnimator progressAnim;
+        private ValueAnimator shakeAnim;
+
+        IconView(Context context, DialogSpec.Kind kind, int tone, boolean night, boolean reducedMotion) {
+            super(context);
+            this.kind = kind;
+            this.tone = tone;
+            this.night = night;
+            this.reducedMotion = reducedMotion;
+            glyph = glyphFor(kind);
+            ArrayList<Float> lengths = new ArrayList<>();
+            float total = 0;
+            measure.setPath(glyph, false);
+            do {
+                float length = measure.getLength();
+                lengths.add(length);
+                total += length;
+            } while (measure.nextContour());
+            contourLengths = new float[lengths.size()];
+            for (int i = 0; i < contourLengths.length; i++) contourLengths[i] = lengths.get(i);
+            totalLength = total;
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        private static Path glyphFor(DialogSpec.Kind kind) {
+            Path p = new Path();
+            switch (kind) {
+                case PROGRESS:
+                case DISCOVERY:
+                    p.moveTo(0, -0.62f); p.lineTo(0, 0.26f);
+                    p.moveTo(-0.34f, -0.06f); p.lineTo(0, 0.3f); p.lineTo(0.34f, -0.06f);
+                    p.moveTo(-0.6f, 0.46f); p.lineTo(-0.6f, 0.64f); p.lineTo(0.6f, 0.64f); p.lineTo(0.6f, 0.46f);
+                    break;
+                case SUCCESS:
+                    p.moveTo(-0.5f, 0.04f); p.lineTo(-0.12f, 0.42f); p.lineTo(0.56f, -0.34f);
+                    break;
+                case ERROR:
+                    p.moveTo(0, -0.56f); p.lineTo(0, 0.16f);
+                    break;
+                case INFO:
+                    p.moveTo(0, -0.62f);
+                    p.cubicTo(0.24f, -0.5f, 0.44f, -0.44f, 0.58f, -0.42f);
+                    p.cubicTo(0.58f, 0.06f, 0.42f, 0.42f, 0, 0.64f);
+                    p.cubicTo(-0.42f, 0.42f, -0.58f, 0.06f, -0.58f, -0.42f);
+                    p.cubicTo(-0.44f, -0.44f, -0.24f, -0.5f, 0, -0.62f);
+                    p.close();
+                    p.moveTo(-0.22f, 0f); p.lineTo(-0.05f, 0.18f); p.lineTo(0.26f, -0.16f);
+                    break;
+            }
+            return p;
+        }
+
+        void startReveal(boolean shake, boolean pop) {
+            if (reducedMotion) {
+                reveal = 1f;
+                if (kind == DialogSpec.Kind.PROGRESS && indeterminate) startSpin();
+                invalidate();
+                return;
+            }
+            revealAnim = ValueAnimator.ofFloat(0f, 1f);
+            revealAnim.setDuration(kind == DialogSpec.Kind.SUCCESS ? 380 : 300);
+            revealAnim.setStartDelay(80);
+            revealAnim.setInterpolator(new DecelerateInterpolator());
+            revealAnim.addUpdateListener(a -> {
+                reveal = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            revealAnim.start();
+            if (pop) {
+                setScaleX(0.85f);
+                setScaleY(0.85f);
+                animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(new OvershootInterpolator()).start();
+            }
+            if (shake) {
+                shakeAnim = ValueAnimator.ofFloat(0f, 1f);
+                shakeAnim.setDuration(320);
+                shakeAnim.setStartDelay(140);
+                shakeAnim.addUpdateListener(a -> {
+                    float t = (float) a.getAnimatedValue();
+                    setTranslationX(dp(4) * (float) Math.sin(t * Math.PI * 3) * (1 - t));
+                });
+                shakeAnim.start();
+            }
+            if (kind == DialogSpec.Kind.PROGRESS && indeterminate) startSpin();
+        }
+
+        void setIndeterminate(boolean value) {
+            if (indeterminate == value) return;
+            indeterminate = value;
+            if (value) startSpin();
+            else stopSpin();
+            invalidate();
+        }
+
+        void setProgress(float fraction) {
+            if (reducedMotion) {
+                progress = fraction;
+                invalidate();
+                return;
+            }
+            if (progressAnim != null) progressAnim.cancel();
+            progressAnim = ValueAnimator.ofFloat(progress, fraction);
+            progressAnim.setDuration(260);
+            progressAnim.setInterpolator(new DecelerateInterpolator());
+            progressAnim.addUpdateListener(a -> {
+                progress = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            progressAnim.start();
+        }
+
+        private void startSpin() {
+            stopSpin();
+            if (reducedMotion) {
+                spin = 0.25f;
+                invalidate();
+                return;
+            }
+            spinAnim = ValueAnimator.ofFloat(0f, 1f);
+            spinAnim.setDuration(1200);
+            spinAnim.setRepeatCount(ValueAnimator.INFINITE);
+            spinAnim.setInterpolator(new LinearInterpolator());
+            spinAnim.addUpdateListener(a -> {
+                spin = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            spinAnim.start();
+        }
+
+        private void stopSpin() {
+            if (spinAnim != null) {
+                spinAnim.cancel();
+                spinAnim = null;
+            }
+        }
+
+        void stop() {
+            if (revealAnim != null) revealAnim.cancel();
+            if (progressAnim != null) progressAnim.cancel();
+            if (shakeAnim != null) shakeAnim.cancel();
+            stopSpin();
+            setTranslationX(0f);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float radius = Math.min(cx, cy);
+            if (radius <= 0) return;
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(withAlpha(tone, night ? 0x2E : 0x1F));
+            canvas.drawCircle(cx, cy, radius, fill);
+            float ringWidth = dp(2);
+            ring.setStrokeWidth(ringWidth);
+            arc.set(cx - radius + ringWidth, cy - radius + ringWidth, cx + radius - ringWidth, cy + radius - ringWidth);
+            if (kind == DialogSpec.Kind.PROGRESS) {
+                ring.setColor(withAlpha(tone, 0x33));
+                canvas.drawArc(arc, 0, 360, false, ring);
+                ring.setColor(tone);
+                if (indeterminate) {
+                    float sweep = 30 + 240 * (0.5f - 0.5f * (float) Math.cos(spin * 2 * Math.PI));
+                    canvas.drawArc(arc, spin * 360 - 90, sweep, false, ring);
+                } else if (progress > 0) {
+                    canvas.drawArc(arc, -90, 360 * progress, false, ring);
+                }
+            } else {
+                ring.setColor(withAlpha(tone, 0x59));
+                canvas.drawArc(arc, 0, 360, false, ring);
+            }
+            float scale = radius * 0.52f;
+            stroke.setColor(tone);
+            stroke.setStrokeWidth(dp(2.2f) / scale);
+            canvas.save();
+            canvas.translate(cx, cy);
+            canvas.scale(scale, scale);
+            drawTrimmed(canvas, reveal);
+            canvas.restore();
+            if (kind == DialogSpec.Kind.ERROR && reveal > 0.8f) {
+                int alpha = (int) (255 * Math.min(1f, (reveal - 0.8f) / 0.2f));
+                fill.setColor(withAlpha(tone, alpha));
+                canvas.drawCircle(cx, cy + 0.5f * scale, dp(1.8f), fill);
+            }
+        }
+
+        private void drawTrimmed(Canvas canvas, float fraction) {
+            if (fraction <= 0 || totalLength <= 0) return;
+            float budget = totalLength * Math.min(1f, fraction);
+            measure.setPath(glyph, false);
+            for (float length : contourLengths) {
+                float take = Math.min(length, budget);
+                if (take > 0) {
+                    drawn.reset();
+                    measure.getSegment(0, take, drawn, true);
+                    drawn.rLineTo(0, 0);
+                    canvas.drawPath(drawn, stroke);
+                }
+                budget -= take;
+                if (budget <= 0) break;
+                if (!measure.nextContour()) break;
+            }
+        }
+
+        private int dp(float value) {
+            return Math.round(value * getResources().getDisplayMetrics().density);
+        }
+    }
+
+    /** Rounded track with a smoothly eased fill, or a sliding segment while the size is unknown. */
+    private static final class ProgressView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int tone;
+        private final boolean night;
+        private final boolean reducedMotion;
+        IconView icon;
+        private boolean indeterminate;
+        private float shown;
+        private float phase;
+        private ValueAnimator slide;
+        private ValueAnimator smooth;
+
+        ProgressView(Context context, int tone, boolean night, boolean reducedMotion) {
+            super(context);
+            this.tone = tone;
+            this.night = night;
+            this.reducedMotion = reducedMotion;
+        }
+
+        void setIndeterminate(boolean value) {
+            if (indeterminate == value) return;
+            indeterminate = value;
+            if (icon != null) icon.setIndeterminate(value);
+            if (value) startSlide();
+            else stopSlide();
+            invalidate();
+        }
+
+        void setProgressSmooth(int percent) {
+            float target = Math.max(0f, Math.min(1f, percent / 100f));
+            if (reducedMotion) {
+                shown = target;
+                if (icon != null) icon.setProgress(shown);
+                invalidate();
+                return;
+            }
+            if (smooth != null) smooth.cancel();
+            smooth = ValueAnimator.ofFloat(shown, target);
+            smooth.setDuration(260);
+            smooth.setInterpolator(new DecelerateInterpolator());
+            smooth.addUpdateListener(a -> {
+                shown = (float) a.getAnimatedValue();
+                if (icon != null) icon.setProgress(shown);
+                invalidate();
+            });
+            smooth.start();
+        }
+
+        private void startSlide() {
+            stopSlide();
+            if (reducedMotion) {
+                phase = 0.35f;
+                invalidate();
+                return;
+            }
+            slide = ValueAnimator.ofFloat(0f, 1f);
+            slide.setDuration(1100);
+            slide.setRepeatCount(ValueAnimator.INFINITE);
+            slide.setInterpolator(new AccelerateDecelerateInterpolator());
+            slide.addUpdateListener(a -> {
+                phase = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            slide.start();
+        }
+
+        private void stopSlide() {
+            if (slide != null) {
+                slide.cancel();
+                slide = null;
+            }
+        }
+
+        void stop() {
+            stopSlide();
+            if (smooth != null) smooth.cancel();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int width = getWidth();
+            int height = getHeight();
+            if (width <= 0 || height <= 0) return;
+            float radius = height / 2f;
+            paint.setColor(night ? 0x24FFFFFF : 0x14000000);
+            canvas.drawRoundRect(0, 0, width, height, radius, radius, paint);
+            paint.setColor(tone);
+            if (indeterminate) {
+                float segment = width * 0.32f;
+                float x = (width + segment) * phase - segment;
+                float left = Math.max(0, x);
+                float right = Math.min(width, x + segment);
+                if (right > left) canvas.drawRoundRect(left, 0, right, height, radius, radius, paint);
+            } else if (shown > 0) {
+                canvas.drawRoundRect(0, 0, width * shown, height, radius, radius, paint);
+            }
+        }
     }
 }
