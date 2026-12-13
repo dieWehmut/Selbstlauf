@@ -18,7 +18,7 @@ describe("terminal submission", () => {
     expect(paste).toHaveBeenCalledTimes(1);
   });
 
-  it("finishes a previously pasted command before sending a changed draft", async () => {
+  it("never submits a previous command when the user changes the draft", async () => {
     const writes: string[] = [];
     const paste = vi.fn(async (text: string) => { writes.push(text); });
     const enter = vi.fn(async () => {
@@ -28,10 +28,22 @@ describe("terminal submission", () => {
     const submit = createTerminalSubmitter(paste, enter);
 
     await expect(submit("first command")).resolves.toBe(false);
+    await expect(submit("second command")).resolves.toBe(false);
+    expect(writes).toEqual(["first command", "\r"]);
+    submit.discard();
     await expect(submit("second command")).resolves.toBe(true);
 
-    expect(writes).toEqual(["first command", "\r", "\r", "second command", "\r"]);
+    expect(writes).toEqual(["first command", "\r", "second command", "\r"]);
     expect(paste.mock.calls.map(([text]) => text)).toEqual(["first command", "second command"]);
+  });
+
+  it("does not queue a second tap during paste or Enter", async () => {
+    const paste = vi.fn(async () => undefined);
+    const enter = vi.fn(async () => undefined);
+    const submit = createTerminalSubmitter(paste, enter);
+    expect(await Promise.all([submit("once"), submit("once")])).toEqual([true, false]);
+    expect(paste).toHaveBeenCalledTimes(1);
+    expect(enter).toHaveBeenCalledTimes(1);
   });
 
   it("resumes after an accepted prefix when a later payload chunk fails", async () => {

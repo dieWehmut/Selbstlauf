@@ -10,8 +10,8 @@ const props = defineProps<{
   output: AgentOutput | null;
   history: string;
   enabled: boolean;
-  write: (data: string) => Promise<boolean>;
-  resize: (cols: number, rows: number) => Promise<boolean>;
+  write: (data: string, target: string, more: boolean) => Promise<boolean>;
+  resize: (cols: number, rows: number, target: string) => Promise<boolean>;
 }>();
 
 const surface = ref<HTMLDivElement>();
@@ -44,7 +44,9 @@ function queueInput(data: string, onAccepted?: (count: number) => void): Promise
         if (!canInput()) throw new Error("终端连接已中断");
         let end = Math.min(start + 8192, data.length);
         if (end < data.length && /[\uD800-\uDBFF]/u.test(data[end - 1]!)) end -= 1;
-        if (!await props.write(data.slice(start, end))) throw new Error("输入未能发送，请检查连接后重试");
+        if (!await props.write(data.slice(start, end), props.session.id, !!onAccepted || end < data.length)) {
+          throw new Error("上次输入未确认，请先核对电脑终端。");
+        }
         onAccepted?.(end - start);
         start = end;
       }
@@ -148,7 +150,7 @@ onMounted(async () => {
     const resized = term.onResize(({ cols, rows }) => {
       resizeTail = resizeTail.then(async () => {
         if (!canInput()) return;
-        if (!await props.resize(cols, rows)) throw new Error("电脑终端尺寸未能更新，请检查连接");
+        if (!await props.resize(cols, rows, props.session.id)) throw new Error("电脑终端尺寸未能更新，请检查连接");
       }).catch(report);
     });
     const refit = () => { if (active && element.clientWidth > 0) fit.fit(); };
@@ -189,7 +191,14 @@ async function send(data: string): Promise<boolean> {
   } catch (cause) { report(cause); return false; }
 }
 
-defineExpose({ send, focus: () => terminal?.focus() });
+function discardPending() {
+  submitInput.discard();
+  pendingPastePayload = null;
+  inputFailure = null;
+  error.value = "";
+}
+
+defineExpose({ send, discardPending, focus: () => terminal?.focus() });
 </script>
 
 <template>

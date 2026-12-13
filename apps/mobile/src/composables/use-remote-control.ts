@@ -37,6 +37,21 @@ interface RemoteControlOptions {
 
 const DEVICES_KEY = "selbstlauf.devices";
 const ACTIVE_DEVICE_KEY = "selbstlauf.active-device";
+const selectionKey = (host: string) => `selbstlauf.selection:${host}`;
+const pendingKey = (host: string, agent: AgentSession) => `selbstlauf.pending:${host}:${agent.id}`;
+
+// Never match a replacement process, a different conversation on the same PID,
+// or a similarly named window in the same project.
+function identity(item: Session | AgentSession) {
+  return "conversationId" in item
+    ? JSON.stringify(["session", item.id, item.startedAtMs, item.rootPid, item.conversationId])
+    : JSON.stringify(["terminal", item.id, item.startedAtMs, item.pid]);
+}
+
+function matchSelection<T extends Session | AgentSession>(items: T[], key: string) {
+  const matches = items.filter((item) => identity(item) === key);
+  return matches.length === 1 ? matches[0] : null;
+}
 // Match the desktop's replay buffer; live xterm pages still receive all data.
 const MAX_AGENT_HISTORY_CHARS = 2 * 1024 * 1024;
 
@@ -100,6 +115,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
   const selectedAgent = shallowRef<AgentSession | null>(null);
   const agentOutput = ref("");
   const agentOutputPage = shallowRef<AgentOutput | null>(null);
+  const inputNeedsReview = ref(false);
   const connectionStatus = ref<ConnectionStatus>("disconnected");
   const busy = ref(false);
   const error = ref("");
@@ -118,6 +134,13 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
   let cursor = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let restoreSelection = false;
+  let selectionIdentity = "";
+  let snapshotOffline = false;
+  let terminalOffline = false;
+  let writer = "";
+  let sequence = 0;
+  let writing = false;
 
   const activeDevice = computed(() => devices.value.find((item) => item.address === connected.value) ?? null);
   const runningSessions = computed(() => sessions.value.filter((session) => session.runningTurn === true).length);
@@ -156,39 +179,64 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     refreshPending = null;
   }
 
+  function rememberSelection(item: AgentSession | Session | null, host = connected.value) {
+    if (!host) return;
+    if (item) selectionIdentity = identity(item);
+    try {
+      if (item) store?.setItem(selectionKey(host), selectionIdentity);
+      else store?.removeItem(selectionKey(host));
+    } catch { /* The current view still works with storage disabled. */ }
+  }
+
+  function updateAvailability() {
+    if (!client) return;
+    connectionStatus.value = terminalOffline || snapshotOffline ? "reconnecting" : "connected";
+    pollError.value = terminalOffline || snapshotOffline ? "连接中断，正在重试。电脑上的任务会继续运行。" : "";
+  }
+
+  function clearSelection() {
+    restoreSelection = false;
+    selectionIdentity = "";
+    rememberSelection(null);
+    clearPolling();
+    sessionRequest += 1;
+    selectedSession.value = null;
+    sessionOutput.value = null;
+    selectedAgent.value = null;
+    agentOutput.value = "";
+    agentOutputPage.value = null;
+    inputNeedsReview.value = false;
+    writing = false;
+    cursor = 0;
+    terminalOffline = false;
+    if (connected.value) updateAvailability();
+  }
+
   function resetRemoteState() {
     connection += 1;
     invalidateSnapshot();
-    sessionRequest += 1;
     pendingActions = 0;
-    clearPolling();
     client = null;
     connected.value = "";
+    snapshotOffline = false;
+    clearSelection();
     hostName.value = "";
     info.value = null;
     health.value = null;
     sessions.value = [];
-    selectedSession.value = null;
-    sessionOutput.value = null;
     catalog.value = null;
     agents.value = [];
-    selectedAgent.value = null;
-    agentOutput.value = "";
-    agentOutputPage.value = null;
-    cursor = 0;
     pollError.value = "";
   }
 
   function recordError(cause: unknown, target = actionError) {
     target.value = cause instanceof Error ? cause.message : "连接失败，请检查电脑地址和网络";
     if (cause instanceof RemoteError && cause.status === 401) {
+      rememberSelection(null, connected.value || address.value);
+      resetRemoteState();
       connectionStatus.value = "needs_pairing";
-      clearPolling();
       actionGeneration += 1;
-      pendingActions = 0;
       busy.value = false;
-      // Invalidate in-flight reads and stop the app heartbeat until re-pairing.
-      client = null;
     }
   }
 
@@ -208,7 +256,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
   }
 
   async function action(work: () => Promise<void>): Promise<boolean> {
-    if (disposed || !client) return false;
+    if (disposed || !client || connectionStatus.value !== "connected") return false;
     const version = connection;
     const actionVersion = actionGeneration;
     const id = ++operation;
@@ -245,30 +293,48 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     sessions.value = sessionPage.sessions;
     catalog.value = nextCatalog;
     agents.value = agentPage.sessions;
-    const nextSession = sessionPage.sessions.find((item) => item.id === selectedSession.value?.id) ?? null;
-    if (selectedSession.value && !nextSession) {
-      sessionRequest += 1;
-      sessionOutput.value = null;
+    if (selectedSession.value) {
+      const nextSession = matchSelection(sessionPage.sessions, selectionIdentity);
+      if (nextSession) selectedSession.value = nextSession;
+      else clearSelection();
     }
-    selectedSession.value = nextSession;
-    const nextAgent = agentPage.sessions.find((item) => item.id === selectedAgent.value?.id) ?? null;
-    if (selectedAgent.value && !nextAgent) {
-      clearPolling();
-      agentOutput.value = "";
-      agentOutputPage.value = null;
-      cursor = 0;
+    if (selectedAgent.value) {
+      const nextAgent = matchSelection(agentPage.sessions, selectionIdentity);
+      if (nextAgent) selectedAgent.value = nextAgent;
+      else clearSelection();
     }
-    selectedAgent.value = nextAgent;
     return true;
   }
 
-  async function connect(device?: SavedDevice): Promise<boolean> {
+  async function acceptConnection(host: string) {
+    connected.value = host;
+    snapshotOffline = false;
+    updateAvailability();
+    error.value = "";
+    rememberDevice({ address: host, name: hostName.value || host });
+    if (!restoreSelection) return;
+    restoreSelection = false;
+    let key: string | null;
+    try { key = store?.getItem(selectionKey(host)) ?? null; } catch { return; }
+    if (!key) return;
+    const agent = matchSelection(agents.value, key);
+    const session = matchSelection(sessions.value, key);
+    if (agent) await openAgent(agent);
+    else if (session) await openSession(session);
+    else {
+      rememberSelection(null);
+      actionError.value = "上次查看的会话已不可用，请重新选择。";
+    }
+  }
+
+  async function connect(device?: SavedDevice, restoreView = false): Promise<boolean> {
     if (disposed) return false;
-    const id = ++operation;
+    operation += 1;
     busy.value = true;
     error.value = "";
     actionError.value = "";
     resetRemoteState();
+    restoreSelection = restoreView;
     const version = connection;
     connectionStatus.value = "connecting";
     try {
@@ -315,29 +381,36 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
           return false;
         }
         code.value = "";
+        rememberSelection(null, host);
       }
       client = next;
       const loaded = await loadSnapshot(next, version, ++snapshotRequest);
       if (!loaded || !isCurrent(next, version)) return false;
-      connected.value = host;
-      connectionStatus.value = "connected";
-      rememberDevice({ address: host, name: hostName.value || device?.name || host });
-      return true;
+      await acceptConnection(host);
+      return isCurrent(next, version);
     } catch (cause) {
       if (version === connection && !disposed) {
+        // Keep the authenticated client on a cold offline start. Heartbeats
+        // retry only reads, never the one-time pairing or a pending action.
+        if (client && !(cause instanceof RemoteError && cause.status === 401)) {
+          snapshotOffline = true;
+          updateAvailability();
+          error.value = "暂时无法读取电脑状态，正在重连。";
+          return false;
+        }
         client = null;
         recordError(cause, error);
         if (connectionStatus.value !== "needs_pairing") connectionStatus.value = "disconnected";
       }
       return false;
     } finally {
-      if (version === connection && !disposed && id === operation) busy.value = false;
+      if (version === connection && !disposed) busy.value = pendingActions > 0;
     }
   }
 
   async function restore(): Promise<boolean> {
-    const active = devices.value.find((entry) => entry.address === address.value) ?? devices.value[0];
-    return active ? connect(active) : false;
+    const active = devices.value.find((entry) => entry.address === address.value);
+    return active ? connect(active, true) : false;
   }
 
   async function refresh(): Promise<void> {
@@ -349,15 +422,17 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     const work = (async () => {
       try {
         if (!await loadSnapshot(current, version, revision)) return;
-        if (connectionStatus.value === "reconnecting") connectionStatus.value = "connected";
-        pollError.value = "";
+        if (!connected.value) return await acceptConnection(current.address);
+        snapshotOffline = false;
+        updateAvailability();
+        if (selectedSession.value && !busy.value) await readSession(current, selectedSession.value, version);
       } catch (cause) {
         if (!isCurrent(current, version) || revision !== snapshotRequest) return;
         if (cause instanceof RemoteError && cause.status === 401) {
           recordError(cause);
         } else {
-          connectionStatus.value = "reconnecting";
-          pollError.value = "连接中断，电脑上的任务仍会继续运行";
+          snapshotOffline = true;
+          updateAvailability();
         }
       }
     })();
@@ -398,6 +473,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
       }
       if (forgetLocalDevice) {
         await credentialStore.remove({ key });
+        rememberSelection(null, device.address);
         persistDevices(devices.value.filter((entry) => entry.address !== device.address));
         if (address.value === device.address) {
           address.value = devices.value[0]?.address ?? "";
@@ -409,7 +485,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
           }
         }
       }
-      if (forgetLocalDevice && device.address === connected.value) {
+      if (forgetLocalDevice && device.address === (connected.value || client?.address)) {
         resetRemoteState();
         busy.value = false;
         connectionStatus.value = "disconnected";
@@ -423,15 +499,18 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     const revision = ++sessionRequest;
     const output = await current.request<SessionOutput>(`/sessions/${encodeURIComponent(session.id)}/output`);
     if (isCurrent(current, version) && revision === sessionRequest && selectedSession.value?.id === session.id) {
+      if (output.sessionId !== session.id) throw new Error("会话输出与所选目标不匹配");
       sessionOutput.value = output;
     }
   }
 
   async function openSession(session: Session): Promise<void> {
     const current = client;
-    if (!current) return;
+    if (!current || !connected.value) return;
     const version = connection;
+    clearSelection();
     selectedSession.value = session;
+    rememberSelection(session);
     sessionOutput.value = null;
     await action(() => readSession(current, session, version));
   }
@@ -452,7 +531,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
 
   async function inject(prompt: string, session = selectedSession.value) {
     const current = client;
-    if (!current || !session || !canWriteMonitoredSession(session) || !prompt.trim()) return false;
+    if (!current || busy.value || !session || !canWriteMonitoredSession(session) || !prompt.trim()) return false;
     const version = connection;
     const sent = await action(async () => {
       await current.request(`/sessions/${encodeURIComponent(session.id)}/inject`, "POST", { prompt: prompt.trim() });
@@ -482,6 +561,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     const current = client;
     if (!current) return null;
     const version = connection;
+    const selection = generation;
     let launched: AgentSession | null = null;
     await action(async () => {
       const nextAgent = await current.request<AgentSession>("/agents", "POST", {
@@ -493,22 +573,22 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
       });
       if (!isCurrent(current, version)) return;
       invalidateSnapshot();
+      agents.value = [nextAgent, ...agents.value.filter((entry) => entry.id !== nextAgent.id)];
+      if (selection !== generation) return;
       launched = nextAgent;
-      agents.value = [launched, ...agents.value.filter((entry) => entry.id !== launched!.id)];
       await openAgent(launched);
     });
     return isCurrent(current, version) ? launched : null;
   }
 
   async function openAgent(agent: AgentSession | null) {
-    if (disposed || (agent && !client)) return;
-    clearPolling();
-    selectedAgent.value = agent;
-    agentOutput.value = "";
-    agentOutputPage.value = null;
-    cursor = 0;
-    pollError.value = "";
+    if (disposed || (agent && (!client || !connected.value))) return;
+    clearSelection();
     if (!agent || !client) return;
+    selectedAgent.value = agent;
+    rememberSelection(agent);
+    try { inputNeedsReview.value = !!store?.getItem(pendingKey(connected.value, agent)); }
+    catch { /* Storage is optional. Never restore input text. */ }
     const version = generation;
     await pollAgent(version);
   }
@@ -522,6 +602,13 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
         `/agents/${encodeURIComponent(agent.id)}/output?after=${cursor}`,
       );
       if (current !== client || version !== generation || disposed) return;
+      if (identity(page.session) !== selectionIdentity || !Number.isSafeInteger(page.fromOffset) ||
+          page.fromOffset < 0 || !Number.isSafeInteger(page.offset) || page.offset !== page.fromOffset + page.data.length ||
+          (!page.reset && page.fromOffset !== cursor)) {
+        clearSelection();
+        pollError.value = "输出与所选终端或游标不匹配，请重新选择窗口。";
+        return;
+      }
       agentOutput.value = page.reset ? page.data : agentOutput.value + page.data;
       if (agentOutput.value.length > MAX_AGENT_HISTORY_CHARS) {
         let start = agentOutput.value.length - MAX_AGENT_HISTORY_CHARS;
@@ -532,8 +619,8 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
       cursor = page.offset;
       selectedAgent.value = page.session;
       agents.value = agents.value.map((entry) => entry.id === page.session.id ? page.session : entry);
-      pollError.value = "";
-      if (connectionStatus.value === "reconnecting") connectionStatus.value = "connected";
+      terminalOffline = false;
+      updateAvailability();
       if (page.session.status !== "exited") timer = schedule(() => void pollAgent(version), page.data ? 80 : 900);
     } catch (cause) {
       if (current !== client || version !== generation || disposed) return;
@@ -542,33 +629,55 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
         return;
       }
       if (cause instanceof RemoteError && cause.status === 404) {
-        clearPolling();
+        clearSelection();
         invalidateSnapshot();
-        selectedAgent.value = null;
         agents.value = agents.value.filter((item) => item.id !== agent.id);
         pollError.value = cause.message;
-        if (connectionStatus.value === "reconnecting") connectionStatus.value = "connected";
         return;
       }
-      connectionStatus.value = "reconnecting";
-      pollError.value = "连接中断，智能体仍在电脑上运行；正在重试";
+      terminalOffline = true;
+      updateAvailability();
       timer = schedule(() => void pollAgent(version), 3_000);
     }
   }
 
-  async function sendAgentInput(data: string) {
+  async function sendAgentInput(data: string, target = selectedAgent.value?.id, more = false) {
     const current = client;
     const agent = selectedAgent.value;
-    if (!current || !agent || !data) return false;
-    return action(async () => {
-      await current.request(`/agents/${encodeURIComponent(agent.id)}/input`, "POST", { data });
+    if (!current || !agent || agent.id !== target || !data || agent.status !== "running" || !agentOutputPage.value ||
+        writing || inputNeedsReview.value || disposed || connectionStatus.value !== "connected") return false;
+    const selection = generation;
+    const key = pendingKey(connected.value, agent);
+    writer ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const requestId = `${writer}:${++sequence}`;
+    writing = true;
+    // A WebView can die between the PTY write and the HTTP receipt. Persist
+    // only the opaque pending ID. Neither a heartbeat nor a restart retries it.
+    try { store?.setItem(key, requestId); } catch { /* In-memory guard still applies. */ }
+    const accepted = await action(async () => {
+      const response = await current.request<{ ok: boolean }>(`/agents/${encodeURIComponent(agent.id)}/input`, "POST", { data, requestId });
+      if (response?.ok !== true) throw new Error("电脑未确认终端输入");
+      try { if (!more && store?.getItem(key) === requestId) store.removeItem(key); } catch { /* Ask for review on restart. */ }
     });
+    if (selection !== generation || current !== client || disposed) return false;
+    writing = false;
+    inputNeedsReview.value = !accepted;
+    return accepted;
   }
 
-  async function resizeAgent(cols: number, rows: number): Promise<boolean> {
+  function confirmInputReviewed() {
+    const agent = selectedAgent.value;
+    if (!agent || !inputNeedsReview.value || !agentOutputPage.value || connectionStatus.value !== "connected") return;
+    try { store?.removeItem(pendingKey(connected.value, agent)); } catch { /* Best effort. */ }
+    inputNeedsReview.value = false;
+    actionError.value = "";
+  }
+
+  async function resizeAgent(cols: number, rows: number, target = selectedAgent.value?.id): Promise<boolean> {
     const current = client;
     const agent = selectedAgent.value;
-    if (!current || !agent || !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) return false;
+    if (!current || !agent || agent.id !== target || agent.status !== "running" ||
+        !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) return false;
     const version = connection;
     return action(async () => {
       const resized = await current.request<AgentSession>(`/agents/${encodeURIComponent(agent.id)}/resize`, "POST", { cols, rows });
@@ -600,14 +709,11 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     return action(async () => {
       await current.request(`/agents/${encodeURIComponent(agent.id)}`, "DELETE");
       if (!isCurrent(current, version)) return;
+      try { store?.removeItem(pendingKey(connected.value, agent)); } catch { /* Best effort. */ }
       invalidateSnapshot();
       agents.value = agents.value.filter((entry) => entry.id !== agent.id);
       if (selectedAgent.value?.id === agent.id) {
-        clearPolling();
-        selectedAgent.value = null;
-        agentOutput.value = "";
-        agentOutputPage.value = null;
-        cursor = 0;
+        clearSelection();
       }
     });
   }
@@ -635,6 +741,8 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     selectedAgent,
     agentOutput,
     agentOutputPage,
+    inputNeedsReview,
+    confirmInputReviewed,
     connectionStatus,
     busy,
     error,
@@ -645,6 +753,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
     runningAgents,
     connect,
     restore,
+    clearSelection,
     refresh,
     forget,
     openSession,

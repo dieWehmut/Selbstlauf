@@ -1,55 +1,30 @@
 export function createTerminalSubmitter(
   paste: (text: string, offset: number, onAccepted: (count: number) => void) => Promise<void>,
   pressEnter: () => Promise<void>,
-): (text: string) => Promise<boolean> {
-  let pendingPaste: { text: string; accepted: number } | null = null;
-  let pendingEnterFor: string | null = null;
-  let tail: Promise<void> = Promise.resolve();
+) {
+  let pending: { text: string; accepted: number; pasted: boolean } | null = null;
+  let sending = false;
 
-  const finishPendingPaste = async () => {
-    if (pendingPaste === null) return;
-    const pending = pendingPaste;
-    await paste(pending.text, pending.accepted, (count) => { pending.accepted += count; });
-    pendingPaste = null;
-    pendingEnterFor = pending.text;
-  };
-
-  const submit = async (text: string): Promise<boolean> => {
+  // A second tap must never enqueue a second command. Only an explicit retry
+  // of the same draft can finish a known prefix or an outstanding Enter.
+  async function submit(text: string): Promise<boolean> {
+    if (sending || !text || (pending && pending.text !== text)) return false;
+    sending = true;
+    const draft = pending ??= { text, accepted: 0, pasted: false };
     try {
-      await finishPendingPaste();
-    } catch {
-      return false;
-    }
-
-    if (pendingEnterFor !== null) {
-      const pending = pendingEnterFor;
-      try {
-        await pressEnter();
-        pendingEnterFor = null;
-      } catch {
-        return false;
+      if (!draft.pasted) {
+        await paste(text, draft.accepted, (count) => { draft.accepted += count; });
+        draft.pasted = true;
       }
-      if (pending === text) return true;
-    }
-
-    pendingPaste = { text, accepted: 0 };
-    try {
-      await finishPendingPaste();
-    } catch {
-      return false;
-    }
-    try {
       await pressEnter();
-      pendingEnterFor = null;
+      pending = null;
       return true;
     } catch {
       return false;
+    } finally {
+      sending = false;
     }
-  };
+  }
 
-  return (text) => {
-    const operation = tail.then(() => submit(text));
-    tail = operation.then(() => undefined, () => undefined);
-    return operation;
-  };
+  return Object.assign(submit, { discard: () => { pending = null; } });
 }

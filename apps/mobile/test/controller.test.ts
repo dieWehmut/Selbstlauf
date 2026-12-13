@@ -168,7 +168,7 @@ describe("useRemoteControl", () => {
       expect.objectContaining({ path: "/sessions/codex%3A1/focus", method: "POST" }),
       expect.objectContaining({ path: "/agents/agent-1/output?after=0" }),
       expect.objectContaining({ path: "/agents/agent-1/resize", method: "POST", data: { cols: 72, rows: 24 } }),
-      expect.objectContaining({ path: "/agents/agent-1/input", data: { data: "answer\r" } }),
+      expect.objectContaining({ path: "/agents/agent-1/input", data: { data: "answer\r", requestId: expect.stringMatching(/^[a-f0-9]{32}:1$/u) } }),
       expect.objectContaining({ path: "/agents/agent-1/interrupt", method: "POST" }),
       expect.objectContaining({ path: "/agents/agent-1/terminate", method: "POST" }),
     ]));
@@ -451,7 +451,7 @@ describe("useRemoteControl", () => {
 
     const sending = control.sendAgentInput("answer\r");
     await vi.waitFor(() => expect(first.request).toHaveBeenCalledWith(
-      "/agents/agent-1/input", "POST", { data: "answer\r" },
+      "/agents/agent-1/input", "POST", { data: "answer\r", requestId: expect.any(String) },
     ));
     first.request.mockRejectedValue(new RemoteError(401, "请重新配对"));
     await control.refresh();
@@ -568,6 +568,147 @@ describe("useRemoteControl", () => {
     expect(await control.inject("继续")).toBe(true);
     expect(first.calls.filter((call) => call.path.endsWith("/inject"))).toHaveLength(1);
     expect(control.actionError.value).toBe("Output unavailable");
+    control.dispose();
+  });
+});
+
+describe("restoring a selected target", () => {
+  function reopen({ storage, credentialStore, first }: ReturnType<typeof setup>) {
+    return useRemoteControl({
+      storage, credentialStore, clientFactory: () => first.client,
+      schedule: () => 1 as unknown as ReturnType<typeof setTimeout>,
+      cancelSchedule: () => undefined,
+    });
+  }
+
+  it("recovers only the selected PTY after an offline cold start, using reads from zero", async () => {
+    const context = setup();
+    const { first, control, storage } = context;
+    await control.connect();
+    await control.openAgent(first.agent as AgentSession);
+    expect(await control.sendAgentInput("private data")).toBe(true);
+    control.dispose();
+    expect(JSON.stringify([...storage.data])).not.toMatch(/private data|hello|first-token|\/work/);
+    const next = reopen(context);
+    const original = first.request.getMockImplementation()!;
+    let offline = true;
+    first.request.mockClear().mockImplementation(async (path, method, data) => {
+      if (offline) throw new Error("offline");
+      if (path === "/agents") return { sessions: [{ ...first.agent, id: "decoy" }, first.agent] };
+      return original(path, method, data);
+    });
+    expect(await next.restore()).toBe(false);
+    expect(next.connectionStatus.value).toBe("reconnecting");
+    expect(next.connected.value).toBe("");
+    offline = false;
+    await next.refresh();
+    expect(next.selectedAgent.value?.id).toBe("agent-1");
+    expect(next.agentOutput.value).toBe("hello");
+    expect(first.request).toHaveBeenLastCalledWith("/agents/agent-1/output?after=0");
+    expect(first.request.mock.calls.every(([, method]) => !method || method === "GET")).toBe(true);
+    expect(first.pair).not.toHaveBeenCalled();
+    next.clearSelection();
+    next.dispose();
+    const afterBack = reopen(context);
+    await afterBack.restore();
+    expect(afterBack.selectedAgent.value).toBeNull();
+    afterBack.dispose();
+  });
+
+  it("reopens the monitored conversation, refreshes its output and drops reused identities", async () => {
+    const context = setup();
+    const { first, control } = context;
+    await control.connect();
+    await control.openSession(first.session as Session);
+    control.dispose();
+    const next = reopen(context);
+    await next.restore();
+    expect(next.sessionOutput.value?.sessionId).toBe(first.session.id);
+    const original = first.request.getMockImplementation()!;
+    first.request.mockImplementation(async (path, method, data) => path.endsWith("/output")
+      ? { sessionId: first.session.id, entries: [{ text: "progress" }] }
+      : original(path, method, data));
+    await next.refresh();
+    expect(next.sessionOutput.value?.entries[0].text).toBe("progress");
+    first.session.conversationId = "other-thread";
+    await next.refresh();
+    expect(next.selectedSession.value).toBeNull();
+    expect(next.sessionOutput.value).toBeNull();
+    next.dispose();
+  });
+
+  it("will not substitute another agent, including a new process reusing an ID", async () => {
+    const context = setup();
+    const { first, control } = context;
+    await control.connect();
+    await control.openAgent(first.agent as AgentSession);
+    control.dispose();
+    first.agent.pid += 1;
+    first.request.mockClear();
+    const next = reopen(context);
+    await next.restore();
+    expect(next.selectedAgent.value).toBeNull();
+    expect(next.actionError.value).toContain("重新选择");
+    expect(first.request.mock.calls.some(([path]) => path.includes("/output"))).toBe(false);
+    expect(await next.sendAgentInput("do not send")).toBe(false);
+    next.dispose();
+  });
+
+  it("never repeats an unconfirmed write on heartbeat, re-open or review", async () => {
+    const context = setup();
+    const { control, first } = context;
+    await control.connect();
+    await control.openAgent(first.agent as AgentSession);
+    const writes = vi.fn(async () => { throw new Error("receipt lost"); });
+    const original = first.request.getMockImplementation()!;
+    first.request.mockImplementation(async (path, method, data) => path.endsWith("/input") ? writes() : original(path, method, data));
+    expect(await control.sendAgentInput("mark", "decoy")).toBe(false);
+    expect(await control.sendAgentInput("mark")).toBe(false);
+    expect(control.inputNeedsReview.value).toBe(true);
+    await control.refresh();
+    expect(await control.sendAgentInput("mark")).toBe(false);
+    control.dispose();
+    const next = reopen(context);
+    await next.restore();
+    expect(next.inputNeedsReview.value).toBe(true);
+    expect(await next.sendAgentInput("mark")).toBe(false);
+    next.confirmInputReviewed();
+    expect(writes).toHaveBeenCalledTimes(1);
+    first.request.mockImplementation(original);
+    expect(await next.sendAgentInput("check")).toBe(true);
+    next.dispose();
+  });
+
+  it("does not let a healthy snapshot enable input while terminal output is offline", async () => {
+    const { control, first, scheduled } = setup();
+    await control.connect();
+    await control.openAgent(first.agent as AgentSession);
+    first.request.mockRejectedValueOnce(new Error("offline"));
+    scheduled.shift()!.work();
+    await vi.waitFor(() => expect(control.connectionStatus.value).toBe("reconnecting"));
+    await control.refresh();
+    expect(control.connectionStatus.value).toBe("reconnecting");
+    expect(await control.sendAgentInput("disabled")).toBe(false);
+    expect(first.calls.some(({ path }) => path.endsWith("/input"))).toBe(false);
+    control.dispose();
+  });
+
+  it("rejects a page for a different PTY, and discards delayed reads after leaving", async () => {
+    const { control, first, scheduled } = setup();
+    await control.connect();
+    await control.openAgent(first.agent as AgentSession);
+    first.request.mockResolvedValueOnce({ data: "bad", fromOffset: 5, offset: 8, reset: false, session: { ...first.agent, id: "decoy" } });
+    scheduled.shift()!.work();
+    await vi.waitFor(() => expect(control.selectedAgent.value).toBeNull());
+    expect(control.agentOutput.value).toBe("");
+    const pending = deferred<unknown>();
+    first.request.mockReturnValueOnce(pending.promise);
+    const read = control.openAgent(first.agent as AgentSession);
+    control.clearSelection();
+    pending.resolve({ data: "late", fromOffset: 0, offset: 4, reset: false, session: first.agent });
+    await read;
+    expect(control.agentOutput.value).toBe("");
+    expect(scheduled).toHaveLength(0);
     control.dispose();
   });
 });

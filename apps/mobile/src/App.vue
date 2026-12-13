@@ -17,7 +17,7 @@ const {
   devices, address, code, deviceName, connected, hostName, health, sessions,
   selectedSession, sessionOutput, catalog, agents, selectedAgent, agentOutput, agentOutputPage,
   connectionStatus, busy, error, actionError, pollError, runningSessions,
-  runningAgents,
+  runningAgents, inputNeedsReview,
 } = remote;
 const { theme, themes, setTheme } = useAppearance();
 
@@ -28,6 +28,7 @@ const screen = ref<Screen>("dashboard");
 const heading = ref<HTMLElement>();
 const prompt = ref("");
 const terminalInput = ref("");
+const submitting = ref(false);
 const terminalView = ref<InstanceType<typeof TerminalView>>();
 const launchTool = ref<AgentTool>("codex");
 const launchCwd = ref("");
@@ -98,6 +99,7 @@ const selectedLaunchTool = computed(() => availableTools.value.find((tool) => to
 const guidedLaunch = computed(() => selectedLaunchTool.value?.launchable === false || ['desktop', 'extension'].includes(selectedLaunchTool.value?.kind ?? ''));
 const canLaunch = computed(() => !!selectedLaunchTool.value?.available && !guidedLaunch.value && !!launchCwd.value.trim());
 const controlsAvailable = computed(() => connectionStatus.value === "connected");
+const terminalEnabled = computed(() => controlsAvailable.value && !!agentOutputPage.value && !inputNeedsReview.value);
 let pendingTab: Tab | undefined;
 let handlingHistory = false;
 const navigationWindow = window as Window & { selbstlaufNavigateBack?: () => boolean };
@@ -172,13 +174,13 @@ async function submitPrompt() {
   if (prompt.value.trim() === text) prompt.value = "";
 }
 async function launch() {
-  if (!canLaunch.value) return;
+  if (!canLaunch.value || busy.value || !controlsAvailable.value) return;
   const launched = await remote.launchAgent({
     tool: launchTool.value,
     cwd: launchCwd.value,
     title: launchTitle.value,
   });
-  if (launched) screen.value = "terminal";
+  if (launched && screen.value === "agents" && selectedAgent.value?.id === launched.id) screen.value = "terminal";
 }
 async function openAgent(agent: AgentSession) {
   screen.value = "terminal";
@@ -186,8 +188,20 @@ async function openAgent(agent: AgentSession) {
 }
 async function sendTerminal() {
   const text = terminalInput.value;
-  if (!text || !await terminalView.value?.send(text)) return;
-  if (terminalInput.value === text) terminalInput.value = "";
+  const view = terminalView.value;
+  if (!text || !view || submitting.value || busy.value || !terminalEnabled.value) return;
+  submitting.value = true;
+  try {
+    const sent = await view.send(text);
+    if (view !== terminalView.value) return;
+    if (sent && terminalInput.value === text) terminalInput.value = "";
+    if (!sent) inputNeedsReview.value = true;
+  } finally { submitting.value = false; }
+}
+function confirmInputReviewed() {
+  terminalView.value?.discardPending();
+  terminalInput.value = "";
+  remote.confirmInputReviewed();
 }
 async function removeSelectedAgent() {
   if (await remote.removeAgent()) back();
@@ -211,7 +225,22 @@ watch(connected, (host) => {
   }
   draftHost = host;
 });
+watch(() => selectedAgent.value?.id, () => { terminalInput.value = ""; });
+watch(() => selectedSession.value?.id, () => { prompt.value = ""; });
+watch([selectedAgent, selectedSession], ([agent, session]) => {
+  // An authenticated cold start may finish after several offline heartbeats.
+  // Preserve a user navigation that happened while waiting for the computer.
+  if (screen.value !== "dashboard" || (!agent && !session)) return;
+  tab.value = agent ? "agents" : "sessions";
+  history.replaceState(historyState(tab.value), "");
+  screen.value = agent ? "terminal" : "session";
+});
 watch(screen, async (next, previous) => {
+  if (next !== "terminal" && next !== "session") {
+    remote.clearSelection();
+    terminalInput.value = "";
+    prompt.value = "";
+  }
   if (!handlingHistory) {
     if (navigation.some((item) => item.id === next)) history.replaceState(historyState(next), "");
     else if (navigation.some((item) => item.id === previous)) history.pushState(historyState(next), "");
@@ -223,12 +252,12 @@ watch(screen, async (next, previous) => {
 });
 
 let heartbeat: ReturnType<typeof setInterval> | undefined;
-onMounted(async () => {
+onMounted(() => {
   history.replaceState(historyState(screen.value), "");
   window.addEventListener("popstate", onHistoryBack);
   navigationWindow.selbstlaufNavigateBack = nativeBack;
-  await remote.restore();
-  heartbeat = setInterval(() => { if (connected.value) void remote.refresh(); }, 5_000);
+  void remote.restore();
+  heartbeat = setInterval(() => { void remote.refresh(); }, 5_000);
 });
 onUnmounted(() => {
   window.removeEventListener("popstate", onHistoryBack);
@@ -392,7 +421,7 @@ onUnmounted(() => {
         </form>
         <h2 class="subheading">已打开窗口</h2>
         <div v-if="agents.length" class="list-panel">
-          <button v-for="agent in agents" :key="agent.id" class="list-row" type="button" @click="openAgent(agent)">
+          <button v-for="agent in agents" :key="agent.id" :data-agent-id="agent.id" class="list-row" type="button" @click="openAgent(agent)">
             <span class="icon-disc secondary"><SessionToolIcon :tool="agent.tool" /></span>
             <span class="row-copy"><strong>{{ agent.title }}</strong><small>{{ toolName(agent.tool) }} · {{ agent.cwd }} · PID {{ agent.pid }}</small></span>
             <span class="state-label" :data-running="agent.status === 'running'">{{ agent.status === 'running' ? '运行中' : agent.status === 'stopping' ? '正在结束' : '已结束' }}</span>
@@ -414,14 +443,18 @@ onUnmounted(() => {
           :session="selectedAgent"
           :output="agentOutputPage"
           :history="agentOutput"
-          :enabled="controlsAvailable"
+          :enabled="terminalEnabled"
           :write="remote.sendAgentInput"
           :resize="remote.resizeAgent"
         />
         <p v-if="pollError" class="error-note">{{ pollError }}</p>
-        <form v-if="selectedAgent.status === 'running'" class="panel terminal-composer" @submit.prevent="sendTerminal">
+        <section v-if="inputNeedsReview && selectedAgent.status === 'running'" class="panel" role="alert">
+          <p>上次输入可能已送达。请核对终端输出和当前命令行，应用不会自动重发。</p>
+          <button class="tonal-button" type="button" :disabled="busy || !controlsAvailable || !agentOutputPage" @click="confirmInputReviewed">已核对，清除草稿</button>
+        </section>
+        <form v-else-if="selectedAgent.status === 'running'" class="panel terminal-composer" @submit.prevent="sendTerminal">
           <textarea v-model="terminalInput" aria-label="终端输入" placeholder="输入命令或回复" rows="3" />
-          <button class="primary-button" type="submit" :disabled="busy || !controlsAvailable || !terminalInput"><AppIcon name="send" />发送</button>
+          <button class="primary-button" type="submit" :disabled="busy || submitting || !terminalEnabled || !terminalInput"><AppIcon name="send" />发送</button>
         </form>
         <section class="panel action-grid">
           <button class="tonal-button" type="button" :disabled="busy || !controlsAvailable || selectedAgent.status !== 'running'" @click="remote.interruptAgent()"><AppIcon name="stop" />中断</button>
