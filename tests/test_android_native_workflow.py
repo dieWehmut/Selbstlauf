@@ -117,6 +117,14 @@ class AndroidNativeWorkflowTests(unittest.TestCase):
             r"console\.(?:log|error)\([^\n]*(?:pairingCode|\.code\b)",
         )
 
+    def test_remote_journey_is_isolated_and_checks_both_desktop_terminals(self):
+        self.assertNotIn("'pm', 'clear'", self.verifier)
+        self.assertIn("WebView.setDataDirectorySuffix", self.native_test)
+        self.assertIn("startAndroidBackend()", self.verifier)
+        self.assertIn("await service.verify()", self.verifier)
+        self.assertIn('sendCommand(app, "./mark", true)', self.native_test)
+        self.assertIn('awaitLine(app, "QA-A-A1-B0")', self.native_test)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

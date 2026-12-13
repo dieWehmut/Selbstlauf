@@ -20,6 +20,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -31,6 +32,17 @@ public class NativeBridgeTest {
     private static final String TOKEN = "native-qa-only-token-not-a-real-credential";
     private static final long UI_WAIT_MS = 60000;
     private static final long DEFAULT_SCRIPT_TIMEOUT_MS = 10000;
+    private static final String CONNECTED = "document.querySelector('.connection-badge')?.dataset.status === 'connected'";
+    private static final String TERMINAL_ID = "document.querySelector('.terminal-output')?.dataset.agentId";
+    private static final String TERMINAL_ROWS = "Array.from(document.querySelectorAll('.xterm-accessibility-tree [role=listitem]'))";
+
+    @BeforeClass
+    public static void isolateWebView() {
+        // A normal launch auto-connects to the last computer. Never load that
+        // profile, including for tests that only exercise the native bridge.
+        org.junit.Assume.assumeTrue("WebView profile isolation requires API 28+", android.os.Build.VERSION.SDK_INT >= 28);
+        android.webkit.WebView.setDataDirectorySuffix("selbstlauf_native_qa");
+    }
 
     @Test
     public void themeChangesAllSurfacesAndSurvivesActivityRecreation() throws Exception {
@@ -146,6 +158,12 @@ public class NativeBridgeTest {
         android.os.Bundle args = InstrumentationRegistry.getArguments();
         String address = args.getString("gateway"), code = args.getString("code");
         org.junit.Assume.assumeTrue("Pass a disposable desktop gateway and code for the native remote journey", address != null && code != null);
+        assertTrue("Use the isolated loopback backend", address.matches("http://127\\.0\\.0\\.1:[0-9]{1,5}"));
+        assertTrue("Pass a six-digit pairing code", code.matches("[0-9]{6}"));
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SharedPreferences preferences = context.getSharedPreferences("remote_credentials", Context.MODE_PRIVATE);
+        String testKey = "selbstlauf.token:" + address;
+        assertFalse("This gateway has an existing credential. Use a dedicated test emulator.", preferences.contains(testKey));
         try (ActivityScenario<MainActivity> app = ActivityScenario.launch(MainActivity.class)) {
             awaitBridge(app);
             evaluate(app, "document.querySelectorAll('nav button')[3].click()");
@@ -160,41 +178,111 @@ public class NativeBridgeTest {
                 + ";inputs[0].dispatchEvent(new Event('input',{bubbles:true}));inputs[2].value=" + JSONObject.quote(code)
                 + ";inputs[2].dispatchEvent(new Event('input',{bubbles:true}));void 0");
             click(app, "配对并连接");
-            await(app, "document.querySelector('.connection-badge')?.dataset.status === 'connected'");
-            assertTrue(evaluate(app, "document.body.textContent.includes('Native QA')").equals("true"));
+            await(app, CONNECTED + " && document.querySelector('.connection-panel strong')?.textContent === 'Native QA'");
             app.recreate();
             awaitBridge(app);
-            await(app, "document.querySelector('.connection-badge')?.dataset.status === 'connected'");
+            await(app, CONNECTED);
             evaluate(app, "document.querySelectorAll('nav button')[1].click()");
-            await(app, "document.querySelector('.session-row') !== null");
+            await(app, "document.querySelectorAll('.session-row').length === 1 && document.querySelector('.session-row strong')?.textContent === 'Android 远控验收'");
             evaluate(app, "document.querySelector('.session-row').click()");
             await(app, "document.body.textContent.includes('Android 远控链路已连接')");
             click(app, "暂停");
             await(app, "document.body.textContent.includes('已暂停')");
+            app.recreate();
+            awaitBridge(app);
+            await(app, CONNECTED + " && document.querySelector('h1')?.textContent === '会话详情' && document.body.textContent.includes('已暂停') && document.body.textContent.includes('Android 远控链路已连接')");
             click(app, "继续");
             await(app, "!document.body.textContent.includes('已暂停')");
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             await(app, "document.querySelector('h1')?.textContent === '会话'");
             evaluate(app, "document.querySelectorAll('nav button')[2].click()");
+            checkComputerTerminals(app);
+
+            // Also retain the phone-launched shell journey. Reopen by ID even
+            // though the computer-created windows precede it in the list.
             await(app, "document.querySelector('select') !== null");
             evaluate(app, "let select=document.querySelector('select');select.value='shell';select.dispatchEvent(new Event('change',{bubbles:true}));void 0");
             click(app, "启动");
-            await(app, "document.querySelector('.terminal-output .xterm') !== null");
-            evaluate(app, "let field=document.querySelector('textarea[aria-label=终端输入]');field.value='echo SELBSTLAUF_NATIVE_LINK';field.dispatchEvent(new Event('input',{bubbles:true}));void 0");
-            click(app, "发送");
-            await(app, "Array.from(document.querySelectorAll('.xterm-accessibility-tree [role=listitem]')).some(row => row.textContent.trim() === 'SELBSTLAUF_NATIVE_LINK')");
+            awaitLine(app, "QA-phone>");
+            String phoneId = evaluate(app, TERMINAL_ID);
+            sendCommand(app, "echo SELBSTLAUF_NATIVE_LINK", false);
+            awaitLine(app, "SELBSTLAUF_NATIVE_LINK");
             saveScreen("native-terminal.png");
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             await(app, "document.querySelector('h1')?.textContent === '智能体'");
-            await(app, "document.querySelector('.list-panel .list-row') !== null");
-            evaluate(app, "document.querySelector('.list-panel .list-row').click()");
-            await(app, "document.querySelector('.terminal-output .xterm') !== null");
-            await(app, "Array.from(document.querySelectorAll('.xterm-accessibility-tree [role=listitem]')).some(row => row.textContent.trim() === 'SELBSTLAUF_NATIVE_LINK')");
+            String phoneRow = "Array.from(document.querySelectorAll('.list-row[data-agent-id]')).find(b => b.dataset.agentId === " + phoneId + ")";
+            await(app, phoneRow);
+            evaluate(app, phoneRow + ".click()");
+            awaitLine(app, "SELBSTLAUF_NATIVE_LINK");
+            assertEquals(phoneId, evaluate(app, TERMINAL_ID));
             click(app, "结束");
             await(app, "Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === '删除' && !b.disabled)");
             click(app, "删除");
             await(app, "document.querySelector('h1')?.textContent === '智能体'");
+            evaluate(app, "document.querySelectorAll('nav button')[3].click()");
+            click(app, "电脑设备");
+            click(app, "从本机移除");
+            await(app, "document.querySelector('.connection-badge')?.dataset.status === 'disconnected'");
+        } finally {
+            // This exact test key was absent before launch. Leave other
+            // encrypted records, WebView profiles and app data alone.
+            assertTrue(preferences.edit().remove(testKey).commit());
         }
+    }
+
+    private void checkComputerTerminals(ActivityScenario<MainActivity> app) throws Exception {
+        String rows = "Array.from(document.querySelectorAll('.list-row[data-agent-id]'))";
+        await(app, rows + ".length === 2 && " + rows + "[0].querySelector('strong').textContent === 'Native QA B' && "
+            + rows + "[1].querySelector('strong').textContent === 'Native QA A'");
+        String target = evaluate(app, rows + "[1].dataset.agentId");
+        String other = evaluate(app, rows + "[0].dataset.agentId");
+        assertNotEquals(other, target);
+        evaluate(app, rows + "[1].click()");
+        awaitLine(app, "QA-A>");
+        assertEquals(target, evaluate(app, TERMINAL_ID));
+        sendCommand(app, "./mark", true);
+        await(app, "document.querySelector('.connection-badge')?.dataset.status === 'reconnecting' && document.querySelector('.terminal-composer button')?.disabled");
+        await(app, CONNECTED);
+        awaitLine(app, "QA-A-RUN-1");
+        assertEquals(target, evaluate(app, TERMINAL_ID));
+
+        app.recreate();
+        awaitBridge(app);
+        await(app, CONNECTED);
+        awaitLine(app, "QA-A-RUN-1");
+        assertEquals(target, evaluate(app, TERMINAL_ID));
+        assertEquals("\"\"", evaluate(app, "document.querySelector('textarea[aria-label=终端输入]').value"));
+        // This line is computed by Bash from two files in the temporary project.
+        // Neither command text nor an echoed keystroke can satisfy the assertion.
+        sendCommand(app, "./check", false);
+        awaitLine(app, "QA-A-A1-B0");
+        assertEquals("1", evaluate(app, TERMINAL_ROWS + ".filter(r => r.textContent.trim() === 'QA-A-RUN-1').length"));
+        saveScreen("native-selected-terminal.png");
+
+        backToAgents(app);
+        evaluate(app, rows + ".find(b => b.dataset.agentId === " + other + ").click()");
+        awaitLine(app, "QA-B>");
+        assertEquals(other, evaluate(app, TERMINAL_ID));
+        assertEquals("false", evaluate(app, TERMINAL_ROWS + ".some(r => /mark|check|RUN-/.test(r.textContent))"));
+        backToAgents(app);
+    }
+
+    private void backToAgents(ActivityScenario<MainActivity> app) throws Exception {
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        await(app, "document.querySelector('h1')?.textContent === '智能体' && document.querySelector('.list-row[data-agent-id]')");
+    }
+
+    private void awaitLine(ActivityScenario<MainActivity> app, String line) throws Exception {
+        await(app, TERMINAL_ROWS + ".some(row => row.textContent.trim() === " + JSONObject.quote(line) + ")");
+    }
+
+    private void sendCommand(ActivityScenario<MainActivity> app, String command, boolean doubleTap) throws Exception {
+        await(app, "document.querySelector('textarea[aria-label=终端输入]')");
+        evaluate(app, "(() => {const field=document.querySelector('textarea[aria-label=终端输入]');field.value=" + JSONObject.quote(command)
+            + ";field.dispatchEvent(new Event('input',{bubbles:true}));})()");
+        await(app, "document.querySelector('.terminal-composer button:enabled')");
+        evaluate(app, "(() => {const button=document.querySelector('.terminal-composer button');button.click();"
+            + (doubleTap ? "button.click();" : "") + "})()");
     }
 
     private void saveScreen(String filename) throws Exception {
@@ -259,7 +347,7 @@ public class NativeBridgeTest {
     }
 
     private String evaluate(ActivityScenario<MainActivity> app, String script) throws Exception {
-        assertNotEquals("Activity was destroyed while evaluating: " + script, Lifecycle.State.DESTROYED, app.getState());
+        assertNotEquals("Activity was destroyed while evaluating WebView script", Lifecycle.State.DESTROYED, app.getState());
         CountDownLatch completed = new CountDownLatch(1);
         AtomicReference<String> result = new AtomicReference<>();
         app.onActivity(activity -> activity.getBridge().getWebView().evaluateJavascript(script, value -> {
