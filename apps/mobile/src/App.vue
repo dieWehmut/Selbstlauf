@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { AgentSession, AgentTool, Session } from "./client";
+import { normalizeAddress, type AgentSession, type AgentTool, type Session } from "./client";
+import type { ScannedPairing } from "./components/CompanionPanel.vue";
 import AppIcon from "./components/AppIcon.vue";
 import SessionToolIcon from "./components/SessionToolIcon.vue";
 import AgentInstallationDetails from "./components/AgentInstallationDetails.vue";
@@ -34,6 +35,10 @@ const terminalView = ref<InstanceType<typeof TerminalView>>();
 const launchTool = ref<AgentTool>("codex");
 const launchCwd = ref("");
 const launchTitle = ref("");
+const codeVisible = ref(false);
+const scannedPairing = ref<{ address: string; expiresAt: number } | null>(null);
+const scanNotice = ref("");
+const scanExpired = ref(false);
 
 const navigation: { id: Tab; name: string; icon: string }[] = [
   { id: "dashboard", name: "控制台", icon: "dashboard" },
@@ -164,8 +169,75 @@ function relativeTime(timestamp?: number | null) {
 function selectHost(next: string) {
   code.value = "";
   address.value = next;
+  clearScannedPairing();
+}
+function clearScannedPairing() {
+  scannedPairing.value = null;
+  scanNotice.value = "";
+  scanExpired.value = false;
+}
+function onAddressInput() {
+  code.value = "";
+  clearScannedPairing();
+}
+function onCodeInput() {
+  clearScannedPairing();
+}
+function hideCode() {
+  codeVisible.value = false;
+}
+const scannedExpiryLabel = computed(() => {
+  const expiresAt = scannedPairing.value?.expiresAt;
+  if (!expiresAt) return "";
+  return new Date(expiresAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+});
+async function applyScannedPairing(payload: ScannedPairing) {
+  scanNotice.value = "";
+  scanExpired.value = false;
+  let host: string;
+  try {
+    host = normalizeAddress(String(payload?.address ?? ""));
+  } catch {
+    scanNotice.value = "二维码中的电脑地址无效，请在电脑重新生成后重试。";
+    return;
+  }
+  const pairingCode = typeof payload?.code === "string" ? payload.code.trim() : "";
+  const expiresAt = Number(payload?.expiresAt);
+  if (!pairingCode || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+    scanNotice.value = "二维码缺少有效的配对信息，请在电脑重新生成后重试。";
+    return;
+  }
+  if (expiresAt <= Date.now()) {
+    scanExpired.value = true;
+    scanNotice.value = "二维码已过期，请在电脑生成新配对码后重新扫码。";
+    return;
+  }
+  codeVisible.value = false;
+  // Switch the target first and let watchers settle, then fill the code so
+  // an address-change reset cannot wipe the freshly scanned credential.
+  address.value = host;
+  await nextTick();
+  code.value = pairingCode;
+  scannedPairing.value = { address: host, expiresAt };
+}
+async function submitPairing() {
+  const scanned = scannedPairing.value;
+  if (scanned && scanned.expiresAt <= Date.now()) {
+    scanExpired.value = true;
+    scanNotice.value = "配对码已过期，请在电脑生成新配对码后重新扫码或输入。";
+    return;
+  }
+  if (await remote.connect()) {
+    clearScannedPairing();
+    codeVisible.value = false;
+    navigate("dashboard");
+  } else if (scanned) {
+    // A rejected scan keeps the fields editable for an immediate retry.
+    scannedPairing.value = null;
+  }
 }
 async function connect(device?: SavedDevice) {
+  clearScannedPairing();
   if (await remote.connect(device)) navigate("dashboard");
 }
 async function openSession(session: Session) {
@@ -241,6 +313,7 @@ watch([selectedAgent, selectedSession], ([agent, session]) => {
   screen.value = agent ? "terminal" : "session";
 });
 watch(screen, async (next, previous) => {
+  if (next !== "devices") codeVisible.value = false;
   if (next !== "terminal" && next !== "session") {
     remote.clearSelection();
     terminalInput.value = "";
@@ -257,15 +330,22 @@ watch(screen, async (next, previous) => {
 });
 
 let heartbeat: ReturnType<typeof setInterval> | undefined;
+function onVisibilityChange() {
+  if (document.visibilityState === "hidden") hideCode();
+}
 onMounted(() => {
   history.replaceState(historyState(screen.value), "");
   window.addEventListener("popstate", onHistoryBack);
+  window.addEventListener("blur", hideCode);
+  document.addEventListener("visibilitychange", onVisibilityChange);
   navigationWindow.selbstlaufNavigateBack = nativeBack;
   void remote.restore();
   heartbeat = setInterval(() => { void remote.refresh(); }, 5_000);
 });
 onUnmounted(() => {
   window.removeEventListener("popstate", onHistoryBack);
+  window.removeEventListener("blur", hideCode);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
   if (navigationWindow.selbstlaufNavigateBack === nativeBack) delete navigationWindow.selbstlaufNavigateBack;
   if (heartbeat !== undefined) clearInterval(heartbeat);
   remote.dispose();
@@ -477,9 +557,14 @@ onUnmounted(() => {
 
       <template v-else-if="screen === 'settings'">
         <p class="page-intro">按你的方式使用 Selbstlauf</p>
+        <button class="panel connection-panel pairing-entry" type="button" @click="screen = 'devices'">
+          <span class="icon-disc"><AppIcon name="scan" /></span>
+          <span class="row-copy"><strong>电脑配对</strong><small>扫码或输入配对码，连接新电脑</small></span>
+          <AppIcon class="chevron" name="chevron" />
+        </button>
         <div class="list-panel">
           <button class="list-row" type="button" @click="screen = 'devices'">
-            <span class="icon-disc secondary"><AppIcon name="computer" /></span><span class="row-copy"><strong>电脑设备</strong><small>连接、配对与管理电脑</small></span><AppIcon class="chevron" name="chevron" />
+            <span class="icon-disc secondary"><AppIcon name="computer" /></span><span class="row-copy"><strong>电脑设备</strong><small>管理已配对电脑与连接</small></span><AppIcon class="chevron" name="chevron" />
           </button>
           <button class="list-row" type="button" @click="screen = 'appearance'">
             <span class="icon-disc"><AppIcon name="palette" /></span><span class="row-copy"><strong>主题</strong><small>选择你的配色</small></span><AppIcon class="chevron" name="chevron" />
@@ -495,11 +580,34 @@ onUnmounted(() => {
 
       <template v-else-if="screen === 'devices'">
         <h2 class="subheading">连接电脑</h2>
-        <form class="panel form-panel" @submit.prevent="connect()">
-          <label>电脑地址<input v-model="address" @input="code = ''" inputmode="url" placeholder="192.168.1.20:48921" autocomplete="url" autocapitalize="off" spellcheck="false" /></label>
-          <CompanionPanel discovery :hint="address" :disabled="busy" @select="selectHost" />
+        <form class="panel form-panel" @submit.prevent="submitPairing">
+          <label>电脑地址<input v-model="address" @input="onAddressInput" inputmode="url" placeholder="192.168.1.20:48921" autocomplete="url" autocapitalize="off" spellcheck="false" /></label>
+          <CompanionPanel discovery :hint="address" :disabled="busy" @select="selectHost" @scanned="applyScannedPairing" />
           <label>手机名称<input v-model="deviceName" maxlength="80" autocomplete="name" /></label>
-          <label>一次性配对码<input v-model="code" inputmode="numeric" autocomplete="one-time-code" placeholder="电脑显示的配对码" /></label>
+          <label>一次性配对码
+            <span class="secret-field">
+              <input
+                v-model="code"
+                :type="codeVisible ? 'text' : 'password'"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                placeholder="电脑显示的配对码"
+                @input="onCodeInput"
+              />
+              <button
+                type="button"
+                class="secret-toggle"
+                :aria-label="codeVisible ? '隐藏配对码' : '显示配对码'"
+                :aria-pressed="codeVisible"
+                @click="codeVisible = !codeVisible"
+              ><AppIcon :name="codeVisible ? 'eye-off' : 'eye'" /></button>
+            </span>
+          </label>
+          <div v-if="scannedPairing" class="scan-confirm" role="status">
+            <AppIcon name="computer" />
+            <p>已扫码，请确认电脑地址 <strong>{{ scannedPairing.address }}</strong> 后点击连接。配对码 {{ scannedExpiryLabel }} 前有效。</p>
+          </div>
+          <p v-if="scanNotice" class="error-note inline-error" :role="scanExpired ? 'alert' : 'status'">{{ scanNotice }}</p>
           <button class="primary-button full-width" type="submit" :disabled="busy || !address.trim()"><AppIcon name="computer" />{{ code.trim() ? '配对并连接' : '连接' }}</button>
           <p v-if="error" class="error-note inline-error" role="alert">{{ error }}</p>
         </form>

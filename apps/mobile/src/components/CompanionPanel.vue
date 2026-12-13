@@ -2,21 +2,24 @@
 import { registerPlugin, Capacitor } from "@capacitor/core";
 
 type Host = { name: string; address: string; network: string };
+export type ScannedPairing = { address: string; code: string; expiresAt: number };
 const bridge = registerPlugin<{
   find(options: { hint: string }): Promise<{ devices: Host[] }>;
   checkUpdate(): Promise<void>;
+  scanPairing(): Promise<ScannedPairing>;
 }>("Companion");
 </script>
 
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{
   discovery?: boolean;
   hint?: string;
   disabled?: boolean;
 }>();
-defineEmits<{ select: [address: string] }>();
+const emit = defineEmits<{ select: [address: string]; scanned: [payload: ScannedPairing] }>();
 
 const android = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 const devices = ref<Host[]>([]);
@@ -24,6 +27,22 @@ const finding = ref(false);
 const findError = ref(false);
 const checking = ref(false);
 const updateError = ref(false);
+const scanning = ref(false);
+const scanError = ref(false);
+
+async function scan() {
+  if (scanning.value) return;
+  scanning.value = true;
+  scanError.value = false;
+  try {
+    // The payload stays in memory; only the user's connect submits it.
+    emit("scanned", await bridge.scanPairing());
+  } catch {
+    scanError.value = true;
+  } finally {
+    scanning.value = false;
+  }
+}
 
 async function find(hint: string) {
   if (finding.value) return;
@@ -75,6 +94,15 @@ onMounted(() => {
     </div>
     <p v-if="updateError" class="hint" role="status">无法检查更新，请稍后重试。</p>
     <template v-if="discovery">
+      <button
+        type="button"
+        class="scan-button"
+        :disabled="scanning || disabled"
+        @click="scan"
+      >
+        <AppIcon name="scan" />{{ scanning ? "正在扫码…" : scanError ? "重新扫码" : "扫码配对" }}
+      </button>
+      <p v-if="scanError" class="hint scan-error" role="alert">扫码未完成，可重试或手动输入配对码。</p>
       <p class="hint" role="status">
         <template v-if="findError">查找失败，仍可手动连接。</template>
         <template v-else-if="!finding && !devices.length">未发现电脑，可手动连接。</template>
@@ -108,6 +136,23 @@ onMounted(() => {
   margin-bottom: 20px;
   border: 0;
 }
+.scan-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 52px;
+  margin-bottom: 10px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--primary) 16%, var(--raised));
+  color: var(--primary);
+  font-size: 15px;
+  font-weight: 650;
+}
+.scan-button svg { width: 20px; height: 20px; }
+.scan-error { margin: 0 0 8px; color: var(--primary); }
 .form-panel label + .discovery {
   margin-top: -16px;
 }

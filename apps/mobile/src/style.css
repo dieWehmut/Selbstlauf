@@ -50,6 +50,8 @@ h2 { font-size: 17px; font-weight: 650; line-height: 1.5; }
 .panel, .list-panel, .project-card { margin-bottom: 12px; border-radius: 28px; background: var(--surface); }
 .panel { padding: 20px; }
 .connection-panel { display: flex; align-items: center; width: 100%; gap: 14px; padding: 18px 16px; text-align: left; }
+.pairing-entry { border: 1px solid color-mix(in srgb, var(--primary) 38%, var(--line)); background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 16%, var(--surface)), var(--surface) 68%); }
+.pairing-entry:active { background: color-mix(in srgb, var(--primary) 22%, var(--surface)); }
 .row-copy { display: block; min-width: 0; flex: 1; }
 .row-copy strong { display: block; font-size: 17px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
 .row-copy small { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -96,6 +98,16 @@ h2 { font-size: 17px; font-weight: 650; line-height: 1.5; }
 label { display: block; margin-bottom: 24px; font-size: 14px; font-weight: 650; }
 input, select, textarea { display: block; width: 100%; min-height: 52px; margin-top: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); font-size: 16px; font-weight: 400; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+.secret-field { position: relative; display: block; }
+.secret-field input { padding-right: 60px; }
+.secret-toggle { position: absolute; top: 0; right: 4px; bottom: 0; display: grid; place-items: center; width: 50px; min-height: 0; border-radius: 12px; color: var(--muted); }
+.secret-toggle svg { width: 22px; height: 22px; }
+.secret-toggle:hover, .secret-toggle[aria-pressed="true"] { color: var(--primary); }
+.secret-toggle:active { background: var(--raised); }
+.scan-confirm { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 20px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--secondary) 40%, var(--line)); border-radius: 14px; background: color-mix(in srgb, var(--secondary) 10%, var(--surface)); font-size: 13px; font-weight: 400; line-height: 1.6; }
+.scan-confirm svg { width: 20px; height: 20px; margin-top: 2px; color: var(--secondary); }
+.scan-confirm p { min-width: 0; overflow-wrap: anywhere; }
+.scan-confirm strong { color: var(--secondary); }
 textarea { min-height: 140px; resize: vertical; line-height: 1.65; }
 .primary-button, .tonal-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 14px 22px; border-radius: 28px; font-size: 15px; font-weight: 650; line-height: 1.4; }
 .primary-button { color: var(--on-primary); background: var(--primary); }
