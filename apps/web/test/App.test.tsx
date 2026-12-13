@@ -161,7 +161,7 @@ describe('agent navigation with unavailable browser storage', () => {
     const rail = await screen.findByRole('tablist', { name: '设置分区' });
     const expected = [
       '常规', '外观', '通知', '键盘快捷键', '个人资料', '宠物',
-      '启动与托盘', '续写与进程', '导入', '电脑操控', '手机远控', '插件', '浏览器', '关于',
+      '启动与托盘', '续写与进程', '导入', '电脑操控', '手机远控', '手机配对', '插件', '浏览器', '关于',
     ];
     const labels = within(rail).getAllByRole('tab').map((tab) => tab.textContent);
     expect(labels).toEqual(expected);
@@ -213,6 +213,34 @@ describe('agent navigation with unavailable browser storage', () => {
     fireEvent.click(screen.getByRole('button', { name: '启用手机远控' }));
     expect(await screen.findByText('123456')).toBeInTheDocument();
     expect(fake.enableRemote).toHaveBeenCalledWith({ host: '127.0.0.1', port: 48921, name: 'Desktop' });
+  });
+
+  /**
+   * Phone pairing is its own section beside mobile remote control, and the
+   * iframe must exist only while that section is open — opening pairing loads
+   * the desktop service's page, leaving tears it down again.
+   */
+  it('mounts the pairing embed only while its section is open and keeps LAN remote separate', async () => {
+    render(<App api={api()} />);
+    openSettings();
+    const rail = await screen.findByRole('tablist', { name: '设置分区' });
+    expect(document.querySelector('iframe.phone-pairing__frame')).toBeNull();
+
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索设置' }), { target: { value: '手机' } });
+    expect(within(rail).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['手机远控', '手机配对']);
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索设置' }), { target: { value: '' } });
+
+    fireEvent.click(within(rail).getByRole('tab', { name: '手机配对' }));
+    const embed = await screen.findByTitle('Selbstlauf 手机配对');
+    expect(embed).toHaveAttribute('src', 'http://127.0.0.1:48921/pairing?embed=1');
+    // The LAN gateway's own controls stay in mobile remote control, not here.
+    expect(screen.queryByRole('button', { name: '启用手机远控' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: '连接范围' })).toBeNull();
+
+    fireEvent.click(within(rail).getByRole('tab', { name: '手机远控' }));
+    expect(document.querySelector('iframe.phone-pairing__frame')).toBeNull();
+    fireEvent.click(within(rail).getByRole('tab', { name: '手机配对' }));
+    expect(await screen.findByTitle('Selbstlauf 手机配对')).toBeInTheDocument();
   });
 
   it.each<Locale>(['zh-CN', 'zh-TW', 'en', 'ja'])('renders navigation and settings in %s while preserving edited user data and messages', async (locale) => {

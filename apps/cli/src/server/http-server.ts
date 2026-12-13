@@ -707,7 +707,7 @@ export class WatchdogHttpServer {
     response.setHeader('referrer-policy', 'no-referrer');
     // Deliberately no 'unsafe-inline' for scripts: the one script that has to run before the bundle
     // (painting the saved theme) is a same-origin file instead — see apps/web/public/theme-boot.js.
-    response.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'");
+    response.setHeader('content-security-policy', "default-src 'self'; frame-src http://127.0.0.1:48921; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'");
   }
 
   private async serveStatic(requestPath: string, response: ServerResponse): Promise<boolean> {

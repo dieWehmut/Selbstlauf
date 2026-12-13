@@ -1,0 +1,48 @@
+/* Phone pairing embeds the desktop service's own page, so the panel here is only
+   the frame around it: status line, iframe, and the stalled-service notice. */
+
+.phone-pairing__status {
+  margin: 14px 0 0;
+}
+
+.phone-pairing__frame-wrap {
+  margin-top: 14px;
+  border: 1px solid var(--line-whisper);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  /* The embedded page scrolls inside the iframe; the frame itself never grows
+     past the height the settings column can afford. */
+  overflow: hidden;
+}
+
+.phone-pairing__frame {
+  display: block;
+  width: 100%;
+  height: 460px;
+  border: 0;
+}
+
+.phone-pairing__notice {
+  margin-top: 16px;
+  border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--red) 7%, var(--panel-soft));
+  padding: 14px 16px;
+}
+
+.phone-pairing__notice p {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.phone-pairing__notice .pref-actions {
+  margin-top: 12px;
+}
+
+@media (max-width: 600px) {
+  .phone-pairing__frame {
+    height: 420px;
+  }
+}

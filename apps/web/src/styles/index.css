@@ -289,24 +289,58 @@ button:disabled { cursor: not-allowed; opacity: .45; }
      was 12px, which made the labels smaller and their ink shorter — 11px against
      the reference's 13.5px — and shifted every following element. */
   font-size: 14px;
-  transition: background .16s ease, color .16s ease;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease;
 }
-.titlebar__menu-button:hover,
-.titlebar__menu-button.is-open { color: var(--text); background: var(--panel-raised); }
+.titlebar__menu-button:hover { color: var(--text); background: var(--panel-raised); }
+/* The open trigger is a distinct state from hover: an accent wash plus a hairline ring,
+   so the eye can find which menu is showing while the pointer is already down in the list.
+   Mixed from the live tokens rather than a literal, so a custom palette carries through,
+   and the wash keeps --text above 10:1 on both built-in themes. */
+.titlebar__menu-button.is-open,
+.titlebar__menu-button[aria-expanded='true'] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel-raised));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.titlebar__menu-button:active { transform: translateY(.5px); }
 /* The dropdown is drawn by the renderer because the native menu bar is hidden.
-   It floats above the page, so it needs its own surface and elevation. */
+   It floats above the page, so it needs its own surface and elevation. The surface is a
+   faint top-lit gradient between the two panel tokens plus an inset highlight along the
+   top edge, which reads as a raised sheet in the dark theme; in the light theme the two
+   tokens coincide and the border and shadow do the delineating instead. */
 .titlebar__dropdown {
   position: absolute;
-  top: 32px;
+  top: calc(100% + 4px);
   left: 0;
   z-index: 60;
   display: grid;
-  min-width: 190px;
-  padding: 5px;
+  min-width: 200px;
+  /* A long menu on a short window scrolls inside itself rather than off the screen. */
+  max-height: calc(100vh - var(--titlebar-height) - 16px);
+  overflow-y: auto;
+  padding: 6px;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
-  background: var(--panel);
-  box-shadow: var(--shadow-lift);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-raised) 65%, var(--panel)), var(--panel));
+  box-shadow: var(--shadow-lift), inset 0 1px 0 color-mix(in srgb, var(--text) 5%, transparent);
+  /* The entrance grows out of the trigger's corner. The global prefers-reduced-motion
+     block below collapses it to a single frame, so the menu simply appears. */
+  transform-origin: top left;
+  animation: titlebar-menu-in .16s cubic-bezier(.2, .7, .3, 1) both;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--line-strong) 70%, transparent) transparent;
+}
+@keyframes titlebar-menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+.titlebar__dropdown::-webkit-scrollbar { width: 10px; }
+.titlebar__dropdown::-webkit-scrollbar-track { background: transparent; }
+.titlebar__dropdown::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--line-strong) 85%, transparent);
+  background-clip: content-box;
 }
 .titlebar__item {
   display: flex;
@@ -314,19 +348,41 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   justify-content: space-between;
   gap: 20px;
   width: 100%;
-  min-height: 30px;
-  padding: 0 9px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 0;
   border-radius: var(--radius-xs);
   color: var(--text);
   background: transparent;
   font-size: 12px;
   text-align: left;
+  transition: background .14s ease, box-shadow .14s ease;
 }
-.titlebar__item:hover:not(:disabled) { background: var(--panel-raised); }
-.titlebar__item:disabled { opacity: .42; }
-.titlebar__shortcut { color: var(--faint); font: 10px var(--mono); }
-.titlebar__separator { height: 1px; margin: 5px 4px; background: var(--line-whisper); }
+/* Hover is a wash of the text colour, not --panel-raised: on the light theme the raised
+   token equals the panel token, so the old fill was invisible there. A text wash steps
+   away from the surface in whichever direction the theme runs, custom palettes included. */
+.titlebar__item:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent); }
+/* Keyboard selection gets the accent: the same wash the open trigger carries, plus a
+   left bar, so the focused command is unmistakable while Tab walks the list. The global
+   :focus-visible ring still draws; the 6px padding leaves room for it. */
+.titlebar__item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.titlebar__item:active:not(:disabled) { background: color-mix(in srgb, var(--text) 13%, transparent); }
+.titlebar__item:disabled { opacity: .45; }
+/* Shortcuts read as key caps rather than loose grey text, which also keeps the label and
+   its shortcut on one baseline. --faint clears 4.5:1 on the washed cap in both themes. */
+.titlebar__shortcut {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border: 1px solid var(--line-whisper);
+  border-radius: 5px;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  font: 10px var(--mono);
+}
+.titlebar__separator { height: 1px; margin: 6px 10px; background: var(--line-whisper); }
 .topbar__title, .topbar__actions, .section-heading, .section-title, .section-meta, .process-id, .row-actions, .settings-actions, .switch-row, .timeline__title { display: flex; align-items: center; }
 .topbar__title { gap: 13px; }
 .topbar h1 { margin: 5px 0 0; font-size: 22px; letter-spacing: 0; }
@@ -633,8 +689,14 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .appearance-row:first-child { border-top: 0; }
 .appearance-row__label { flex-shrink: 0; color: var(--text); font-size: 13px; font-weight: var(--ui-weight); }
 .appearance-row__control { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; max-width: 100%; }
-.appearance-row select { min-height: 34px; padding: 0 12px; border: 1px solid var(--line-whisper); border-radius: var(--radius-pill); color: var(--text); background: var(--panel-raised); font-size: 12px; transition: border-color .16s ease; }
-.appearance-row select:hover { border-color: var(--line-soft); }
+/* The native select keeps its own arrow and popup: color-scheme on the root already paints
+   both for the active theme, and a drawn-in arrow would be a fixed colour that a custom
+   palette could strand. What the stylesheet owns is the closed control — its border, fill
+   and the ease between states. The hover fill is a text wash so it steps visibly on the
+   light theme too, where --panel-raised and --panel coincide. */
+.appearance-row select { min-height: 34px; padding: 0 12px; border: 1px solid var(--line-whisper); border-radius: var(--radius-pill); color: var(--text); background: var(--panel-raised); font-size: 12px; transition: border-color .16s ease, background-color .16s ease; }
+.appearance-row select:not(:disabled) { cursor: pointer; }
+.appearance-row select:hover:not(:disabled) { border-color: var(--line-strong); background: color-mix(in srgb, var(--text) 5%, var(--panel-raised)); }
 .appearance-swatch { display: inline-flex; align-items: center; gap: 10px; padding: 3px 14px 3px 3px; border: 1px solid var(--line-whisper); border-radius: var(--radius-pill); background: var(--panel-raised); }
 .appearance-swatch input[type='color'] { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: transparent; }
 .appearance-swatch code { color: var(--muted); font: 11px var(--mono); }

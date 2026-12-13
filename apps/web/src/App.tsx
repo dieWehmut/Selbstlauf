@@ -61,6 +61,7 @@ import {
 } from './api/client';
 import { SettingsRail, SETTINGS_SECTION_IDS } from './settings/SettingsRail';
 import { RemoteControlSection } from './settings/RemoteControlSection';
+import { PhonePairingSection } from './settings/PhonePairingSection';
 import { SessionWindowPreview } from './process/SessionWindowPreview';
 import { WindowTypePanel } from './process/WindowTypePanel';
 import { ToolIcon } from './sidebar/ToolIcon';
@@ -2041,6 +2042,9 @@ function SettingsPanel(props: {
         />
       )}
       {activeSection === 'mobile-remote' && <RemoteControlSection api={props.remoteApi} demo={props.staticDemo} />}
+      {/* Mounted only while this section is in view, so the pairing iframe is
+          requested exactly when someone opens 手机配对 and torn down on leave. */}
+      {activeSection === 'phone-pairing' && <PhonePairingSection demo={props.staticDemo} />}
       {activeSection === 'plugins' && <PluginsSection />}
       {activeSection === 'browser' && (
         <BrowserSection theme={props.activeTheme} origin={props.origin} />
