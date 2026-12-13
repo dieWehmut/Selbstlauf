@@ -5,6 +5,7 @@ import AppIcon from "./components/AppIcon.vue";
 import SessionToolIcon from "./components/SessionToolIcon.vue";
 import AgentInstallationDetails from "./components/AgentInstallationDetails.vue";
 import AppearancePage from "./components/AppearancePage.vue";
+import CompanionPanel from "./components/CompanionPanel.vue";
 import TerminalView from "./components/TerminalView.vue";
 import { useAppearance } from "./composables/use-appearance";
 import { useRemoteControl, type SavedDevice } from "./composables/use-remote-control";
@@ -484,6 +485,7 @@ onUnmounted(() => {
           <button class="list-row" type="button" @click="screen = 'about'">
             <span class="icon-disc tertiary"><AppIcon name="info" /></span><span class="row-copy"><strong>关于 Selbstlauf</strong><small>远程控制与连接说明</small></span><AppIcon class="chevron" name="chevron" />
           </button>
+          <CompanionPanel />
         </div>
       </template>
 
