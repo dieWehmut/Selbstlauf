@@ -93,7 +93,9 @@ public final class DeviceDiscovery {
             DatagramSocket routed = new DatagramSocket();
             sockets.add(routed);
             Set<InetAddress> sent = new HashSet<>();
-            if (broadcast(ctx, sockets, query, literal)) sent.add(literal);
+            // Wi-Fi can accept a datagram even when only a VPN subnet router
+            // can deliver it. Never suppress the default-route unicast.
+            broadcast(ctx, sockets, query);
             listen(sockets, deadline, () -> {
                 InetAddress target = lookup.getNow(null);
                 InetAddress hubAddress = hub.getNow(null);
@@ -134,17 +136,16 @@ public final class DeviceDiscovery {
 
     // A one-shot snapshot avoids retaining callbacks or a Context between foreground refreshes.
     @SuppressWarnings("deprecation")
-    private static boolean broadcast(Context ctx, List<DatagramSocket> sockets, byte[] query, InetAddress literal) {
+    private static void broadcast(Context ctx, List<DatagramSocket> sockets, byte[] query) {
         ConnectivityManager manager;
         Network[] networks;
         try {
             manager = ctx.getSystemService(ConnectivityManager.class);
-            if (manager == null) return false;
+            if (manager == null) return;
             networks = manager.getAllNetworks();
         } catch (RuntimeException unavailable) {
-            return false;
+            return;
         }
-        boolean sentLiteral = false;
         for (Network network : networks) {
             try {
                 NetworkCapabilities caps = manager.getNetworkCapabilities(network);
@@ -162,7 +163,6 @@ public final class DeviceDiscovery {
                 }
                 socket.setBroadcast(true);
                 send(socket, query, InetAddress.getByAddress(new byte[] {-1, -1, -1, -1}));
-                if (literal != null && literal.isSiteLocalAddress()) sentLiteral |= send(socket, query, literal);
                 LinkProperties links = manager.getLinkProperties(network);
                 if (links == null) continue;
                 Set<InetAddress> destinations = new HashSet<>();
@@ -174,7 +174,6 @@ public final class DeviceDiscovery {
                 // A network may disappear after enumeration. Continue with the other routes.
             }
         }
-        return sentLiteral;
     }
 
     static InetAddress directedBroadcast(InetAddress address, int prefix) throws UnknownHostException {
