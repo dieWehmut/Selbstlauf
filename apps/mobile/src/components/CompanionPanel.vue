@@ -31,7 +31,7 @@ async function find(hint: string) {
   findError.value = false;
   devices.value = [];
   try {
-    devices.value = (await bridge.find({ hint })).devices;
+    devices.value = (await bridge.find({ hint })).devices ?? [];
   } catch {
     findError.value = true;
   } finally {
@@ -75,11 +75,10 @@ onMounted(() => {
     </div>
     <p v-if="updateError" class="hint" role="status">无法检查更新，请稍后重试。</p>
     <template v-if="discovery">
-      <p class="hint">可输入局域网 IP、带端口的地址、Tailscale IP 或 MagicDNS 短名后刷新。</p>
       <p class="hint" role="status">
         <template v-if="findError">查找失败，仍可手动连接。</template>
         <template v-else-if="!finding && !devices.length">未发现电脑，可手动连接。</template>
-        <template v-else-if="devices.length">点击电脑填入地址</template>
+        <template v-else-if="devices.length">点选电脑填入地址，或</template>输入局域网地址、Tailscale IP 或 MagicDNS 短名后刷新。
       </p>
       <div v-if="devices.length" class="devices">
         <button
@@ -106,8 +105,11 @@ onMounted(() => {
 }
 .discovery {
   padding: 0;
-  margin: -16px 0 24px;
+  margin-bottom: 20px;
   border: 0;
+}
+.form-panel label + .discovery {
+  margin-top: -16px;
 }
 .actions, .devices button {
   display: flex;

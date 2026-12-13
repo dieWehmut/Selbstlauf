@@ -74,3 +74,114 @@ it.each(["web", "ios"])("hides native Android controls on %s", async (platform) 
   expect(root.textContent).not.toContain("刷新设备");
   expect(native.find).not.toHaveBeenCalled();
 });
+
+function fields() {
+  const inputs = root.querySelectorAll<HTMLInputElement>(".form-panel input");
+  expect(inputs).toHaveLength(3);
+  return { address: inputs[0]!, name: inputs[1]!, code: inputs[2]! };
+}
+
+function fill(input: HTMLInputElement, value: string) {
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+const lan = { name: "Studio", address: "http://192.168.1.2:8080", network: "局域网" };
+const vpn = { name: "Laptop", address: "http://100.80.1.3:8080", network: "Tailscale" };
+
+it("keeps edits made during discovery and clears the code only on explicit host selection", async () => {
+  let finish!: () => void;
+  native.find.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ devices: [lan, vpn] });
+  }));
+  await click("连接电脑");
+  expect(native.find).toHaveBeenCalledWith({ hint: "" });
+  const { address, name, code } = fields();
+  fill(address, "desk");
+  fill(name, "Phone");
+  fill(code, "654321");
+  await click("检查更新");
+  expect(native.checkUpdate).toHaveBeenCalledTimes(1);
+  finish();
+  await nextTick();
+  await nextTick();
+
+  expect(native.find).toHaveBeenCalledTimes(1);
+  for (const host of [lan, vpn]) {
+    for (const value of Object.values(host)) expect(root.textContent).toContain(value);
+  }
+  expect(address.value).toBe("desk");
+  expect(code.value).toBe("654321");
+  await click(vpn.name);
+  expect(address.value).toBe(vpn.address);
+  expect(name.value).toBe("Phone");
+  expect(code.value).toBe("");
+  expect(native.get).not.toHaveBeenCalled();
+  expect(native.request).not.toHaveBeenCalled();
+
+  root.querySelector<HTMLButtonElement>(".form-panel .primary-button")!.click();
+  await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain("配对码"));
+  expect(native.request).not.toHaveBeenCalled();
+});
+
+it("rediscovers on each visit without sharing a draft or accepting a previous page's results", async () => {
+  let finish!: () => void;
+  native.find.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ devices: [lan] });
+  })).mockResolvedValueOnce({ devices: [vpn] });
+  await click("连接电脑");
+  fill(fields().address, "work-pc");
+  fill(fields().code, "123456");
+  await click("设置");
+  await click("电脑设备");
+  finish();
+  await nextTick();
+  await nextTick();
+  expect(native.find.mock.calls).toEqual([[{ hint: "" }], [{ hint: "" }]]);
+  expect(fields().address.value).toBe("work-pc");
+  expect(fields().code.value).toBe("123456");
+  expect(root.textContent).toContain(vpn.address);
+  expect(root.textContent).not.toContain(lan.address);
+  expect(native.request).not.toHaveBeenCalled();
+});
+
+it.each(["192.168.1.20", "http://192.168.1.20:9000", "100.64.1.9", "work-pc"])(
+  "uses %s as a hint only on refresh and never submits the form",
+  async (hint) => {
+    await click("设置");
+    await click("电脑设备");
+    const { address, code } = fields();
+    fill(address, ` ${hint} `);
+    fill(code, "123456");
+    await nextTick();
+    expect(native.find).toHaveBeenCalledTimes(1);
+    await click("刷新设备");
+    expect(native.find.mock.calls).toEqual([[{ hint: "" }], [{ hint }]]);
+    expect(address.value).toBe(` ${hint} `);
+    expect(code.value).toBe("123456");
+    expect(native.get).not.toHaveBeenCalled();
+    expect(native.request).not.toHaveBeenCalled();
+    fill(address, "another-pc");
+    await nextTick();
+    expect(code.value).toBe("");
+  },
+);
+
+it("allows manual pairing after failed and empty searches", async () => {
+  native.find.mockRejectedValueOnce(new Error("offline"));
+  await click("连接电脑");
+  expect(root.textContent).toContain("查找失败");
+  const { address, code } = fields();
+  fill(address, lan.address);
+  fill(code, "123456");
+  await nextTick();
+  await click("刷新设备");
+  expect(root.textContent).toContain("未发现电脑");
+  expect(root.textContent).not.toContain("查找失败");
+  native.request.mockResolvedValue({ status: 401 });
+  await click("配对并连接");
+  expect(native.request).toHaveBeenCalledWith(expect.objectContaining({
+    url: `${lan.address}/remote/v1/pair`,
+    data: expect.objectContaining({ code: "123456" }),
+  }));
+});

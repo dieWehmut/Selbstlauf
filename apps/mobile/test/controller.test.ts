@@ -519,9 +519,11 @@ describe("useRemoteControl", () => {
     expect(await control.pauseSession(first.session as never)).toBe(false);
     await control.refresh();
     expect(control.actionError.value).toBe("会话无法暂停");
+    control.code.value = "123456";
     await control.forget({ address: "http://host:48921", name: "Workstation" });
     expect(storage.getItem("selbstlauf.active-device")).toBeNull();
     expect(control.address.value).toBe("");
+    expect(control.code.value).toBe("");
     control.dispose();
   });
 

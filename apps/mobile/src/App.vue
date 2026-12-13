@@ -161,6 +161,10 @@ function relativeTime(timestamp?: number | null) {
   if (seconds < 86400) return `${Math.round(seconds / 3600)} 小时前`;
   return `${Math.round(seconds / 86400)} 天前`;
 }
+function selectHost(next: string) {
+  code.value = "";
+  address.value = next;
+}
 async function connect(device?: SavedDevice) {
   if (await remote.connect(device)) navigate("dashboard");
 }
@@ -492,7 +496,8 @@ onUnmounted(() => {
       <template v-else-if="screen === 'devices'">
         <h2 class="subheading">连接电脑</h2>
         <form class="panel form-panel" @submit.prevent="connect()">
-          <label>电脑地址<input v-model="address" inputmode="url" placeholder="192.168.1.20:48921" autocomplete="url" /></label>
+          <label>电脑地址<input v-model="address" @input="code = ''" inputmode="url" placeholder="192.168.1.20:48921" autocomplete="url" autocapitalize="off" spellcheck="false" /></label>
+          <CompanionPanel discovery :hint="address" :disabled="busy" @select="selectHost" />
           <label>手机名称<input v-model="deviceName" maxlength="80" autocomplete="name" /></label>
           <label>一次性配对码<input v-model="code" inputmode="numeric" autocomplete="one-time-code" placeholder="电脑显示的配对码" /></label>
           <button class="primary-button full-width" type="submit" :disabled="busy || !address.trim()"><AppIcon name="computer" />{{ code.trim() ? '配对并连接' : '连接' }}</button>

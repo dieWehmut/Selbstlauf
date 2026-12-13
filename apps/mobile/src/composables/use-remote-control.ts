@@ -476,6 +476,7 @@ export function useRemoteControl(options: RemoteControlOptions = {}) {
         rememberSelection(null, device.address);
         persistDevices(devices.value.filter((entry) => entry.address !== device.address));
         if (address.value === device.address) {
+          code.value = "";
           address.value = devices.value[0]?.address ?? "";
           try {
             if (address.value) store?.setItem(ACTIVE_DEVICE_KEY, address.value);
