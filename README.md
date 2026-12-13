@@ -23,6 +23,8 @@
 
 ## 概览
 
+想让一个已授权的 Agent 会话在中断后可靠续跑，可查看[单会话续跑与远程监控交付计划](docs/delivery-plan.md)，了解现有能力、待验证场景和四端验收条件。
+
 `Selbstlauf`（原 `ai-cli-bypass`）为 Claude Code、Codex CLI 和 OpenCode 提供 Windows 一键安装/卸载脚本，并保留现有 Linux root/sudo 环境脚本。Windows 版本安装官方 npm 包，在用户目录创建独立 wrapper，自动注入跳过审批参数，不覆盖 npm 自带的 `.cmd` shim。
 
 > [!WARNING]
