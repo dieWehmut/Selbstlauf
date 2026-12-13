@@ -1,6 +1,10 @@
 # Selbstlauf Android 客户端
 
-从 [GitHub Releases](https://github.com/dieWehmut/Selbstlauf/releases) 下载 Android 正式版。参照[电脑端配置与配对说明](https://github.com/dieWehmut/Orchester/blob/main/werkzeug/mobile/lan/README.md)启动服务。进入「电脑设备」可发现并选择局域网电脑，通过 Tailscale 子网路由时先填电脑内网 IP 再点「刷新设备」。首次配对后启动时会尝试自动重连。在「检查更新」中下载同签名新版并由系统确认安装。
+## Android 1.0.3 配对
+
+在电脑上启动 [Windows 手机服务](https://github.com/dieWehmut/Orchester/tree/main/werkzeug/mobile/lan)，打开 Selbstlauf 的「设置 → 手机配对」或[电脑本机的配对页](http://127.0.0.1:48921/pairing)。选择手机可访问的电脑地址，点击显示二维码。在手机上进入「设置 → 电脑配对 → 扫码配对」，核对地址后确认连接。也可输入地址并点击眼睛图标核对配对码。手机浏览器访问电脑局域网地址的根路径只能查看服务状态。请只在可信网络上使用。
+
+从 [GitHub Releases](https://github.com/dieWehmut/Selbstlauf/releases) 下载 Android 正式版。参照[电脑端配置与配对说明](https://github.com/dieWehmut/Orchester/blob/main/werkzeug/mobile/lan/README.md)启动服务。进入「电脑配对」可发现并选择局域网电脑，通过 Tailscale 子网路由时先填电脑内网 IP 再点「刷新设备」。首次配对后启动时会尝试自动重连。在「检查更新」中下载同签名新版并由系统确认安装。
 
 该应用沿用 Orchester 手机端的 Vue + Capacitor 结构、四栏底部导航、圆角卡片和六套深色主题，并使用 Selbstlauf 桌面端相同的霞鹜文楷。它通过独立的 `/remote/v1` 网关连接电脑，不会直接暴露原有 loopback 管理 API。
 
