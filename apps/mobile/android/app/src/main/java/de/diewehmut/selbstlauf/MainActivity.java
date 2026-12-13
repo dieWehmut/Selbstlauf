@@ -23,6 +23,7 @@ public class MainActivity extends BridgeActivity {
             }
         });
         registerPlugin(CredentialsPlugin.class);
+        registerPlugin(dev.diewehmut.companion.CompanionPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
