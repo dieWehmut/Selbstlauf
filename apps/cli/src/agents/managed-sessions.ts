@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -16,6 +16,8 @@ interface ManagedSession {
   baseOffset: number;
   offset: number;
   listeners: Set<() => void>;
+  /** Each mobile WebView serializes input. Keep only its latest receipt for this PTY's lifetime. */
+  inputReceipts: Map<string, { sequence: number; digest: string; accepted: boolean }>;
   exit: Promise<void>;
   detach: () => void;
   /** Shared by concurrent end requests so only one signal sequence runs. */
@@ -113,7 +115,7 @@ export class ManagedAgentSessions {
           command: executable, args: [...args], cwd, pid: pty.pid, status: 'running',
           startedAtMs: Date.now(), endedAtMs: null, exitCode: null, signal: null, cols, rows,
         },
-        pty, output: '', baseOffset: 0, offset: 0, listeners: new Set(),
+        pty, output: '', baseOffset: 0, offset: 0, listeners: new Set(), inputReceipts: new Map(),
         exit: new Promise<void>((done) => { finish = done; }),
         detach: () => undefined,
         stopping: null,
@@ -164,11 +166,34 @@ export class ManagedAgentSessions {
     return () => session.listeners.delete(listener);
   }
 
-  input(id: string, data: unknown): void {
+  input(id: string, data: unknown, requestId?: unknown): void {
     if (typeof data !== 'string' || data.length === 0 || data.length > 16384) {
       throw new AgentSessionError(400, '终端输入必须是 1–16384 个字符。');
     }
-    this.running(id).pty.write(data);
+    const session = this.running(id);
+    if (requestId === undefined) return session.pty.write(data);
+
+    const match = typeof requestId === 'string' && /^([a-f0-9]{32}):([1-9]\d{0,15})$/u.exec(requestId);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) {
+      throw new AgentSessionError(400, '终端输入请求标识无效。');
+    }
+    const [, writer, counter] = match;
+    const sequence = Number(counter);
+    const digest = createHash('sha256').update(data, 'utf16le').digest('hex');
+    const previous = session.inputReceipts.get(writer);
+    if (previous && sequence <= previous.sequence) {
+      if (sequence === previous.sequence && previous.digest === digest && previous.accepted) return;
+      throw new AgentSessionError(409, '输入请求已过期、存在冲突或未能确认，请核对终端输出。');
+    }
+    // Eviction would allow delayed requests to run again. Bound the number of
+    // writers instead, and keep a failed write ambiguous even if the PTY threw.
+    if (!previous && session.inputReceipts.size >= 1024) {
+      throw new AgentSessionError(409, '该窗口的输入来源已达上限。');
+    }
+    const receipt = { sequence, digest, accepted: false };
+    session.inputReceipts.set(writer, receipt);
+    session.pty.write(data);
+    receipt.accepted = true;
   }
 
   resize(id: string, cols: unknown, rows: unknown): AgentSessionView {

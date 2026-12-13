@@ -315,8 +315,8 @@ export class WatchdogHttpServer {
         ));
       }
       if (method === 'POST' && action === 'input') {
-        const body = await readJson(request, this.maxJsonBytes, false) as { data?: unknown };
-        this.agents.input(id, body?.data);
+        const body = await readJson(request, this.maxJsonBytes, false) as { data?: unknown; requestId?: unknown };
+        this.agents.input(id, body?.data, body?.requestId);
         return this.json(response, 200, { ok: true });
       }
       if (method === 'POST' && action === 'resize') {

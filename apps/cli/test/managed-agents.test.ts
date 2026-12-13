@@ -64,6 +64,40 @@ test('real PTYs keep each process, argv, Unicode input, resize and output replay
   assert.equal(service.list().length, 1);
 });
 
+test('ordered mobile input is accepted once per writer and PTY even when a receipt is lost', async () => {
+  const writes: string[] = [];
+  const service = new ManagedAgentSessions({ backend: {
+    spawn: () => ({
+      pid: 101, resize() {}, kill() {},
+      write(data) {
+        writes.push(data);
+        if (data === 'ambiguous') throw new Error('disconnected');
+      },
+      onData: () => ({ dispose() {} }),
+      onExit: () => ({ dispose() {} }),
+    }),
+  } });
+  const launch = () => service.launch({ tool: 'custom', command: process.execPath });
+  const a = await launch();
+  const b = await launch();
+  const writer = 'a'.repeat(32);
+  const write = (data: string, sequence: number) => service.input(a.id, data, `${writer}:${sequence}`);
+  write('one', 1);
+  write('one', 1);
+  assert.throws(() => write('different', 1), { status: 409 });
+  write('two', 2);
+  assert.throws(() => write('one', 1), { status: 409 });
+  assert.throws(() => write('ambiguous', 3), /disconnected/u);
+  assert.throws(() => write('ambiguous', 3), { status: 409 });
+  for (const invalid of [null, '', 'a:1', `${writer}:0`, `${writer}:9999999999999999`]) {
+    assert.throws(() => service.input(a.id, 'bad', invalid), { status: 400 });
+  }
+  service.input(b.id, 'other PTY', `${writer}:1`);
+  service.input(a.id, 'other writer', `${'b'.repeat(32)}:1`);
+  service.input(a.id, 'legacy');
+  assert.deepEqual(writes, ['one', 'two', 'ambiguous', 'other PTY', 'other writer', 'legacy']);
+});
+
 test('limits retained output and preserves a valid reconnect cursor', async (t) => {
   const maxOutputChars = 100;
   const service = new ManagedAgentSessions({ maxOutputChars });
