@@ -352,12 +352,23 @@ test.describe('Selbstlauf watchdog workbench', () => {
       );
       expect(overflow, `page overflowed at ${width}px`).toBeLessThanOrEqual(1);
 
-      // The table must still be reachable, i.e. the wrapper really scrolls.
-      const scrollable = await page.locator('.process-table-wrap').evaluate((element) => ({
-        scrollWidth: element.scrollWidth,
-        clientWidth: element.clientWidth,
-      }));
-      expect(scrollable.scrollWidth).toBeGreaterThan(scrollable.clientWidth);
+      // The compact columns can now fit at 960px. Narrower windows must
+      // scroll inside the table, with row actions reachable at either end.
+      const wrapper = page.locator('.process-table-wrap');
+      const bounds = await wrapper.evaluate((element) => {
+        const region = element.getBoundingClientRect();
+        const actions = element.querySelector<HTMLElement>('.row-actions')!;
+        const inside = () => {
+          const row = actions.getBoundingClientRect();
+          return row.left >= region.left - 1 && row.right <= region.right + 1;
+        };
+        const start = inside();
+        element.scrollLeft = element.scrollWidth;
+        return { start, end: inside(), offset: element.scrollLeft, overflow: element.scrollWidth - element.clientWidth };
+      });
+      expect(bounds.start && bounds.end, `actions clipped at ${width}px`).toBe(true);
+      if (width < 960) expect(bounds.offset).toBeGreaterThan(0);
+      expect(Math.abs(bounds.offset - bounds.overflow)).toBeLessThanOrEqual(1);
     }
   });
 

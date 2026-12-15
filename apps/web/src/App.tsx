@@ -20,6 +20,17 @@ import {
   Network,
   PanelLeft,
   PanelLeftOpen,
+  PanelBottomClose,
+  Undo2,
+  Redo2,
+  Scissors,
+  Clipboard,
+  Scan,
+  Ratio,
+  ZoomIn,
+  ZoomOut,
+  Maximize,
+  Info,
   PawPrint,
   Plug,
   Power,
@@ -39,7 +50,7 @@ import {
 } from 'lucide-react';
 import { useConfigDraft } from './settings/config-drafts';
 import { parseFilterList } from './settings/filter-list';
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getLocale, translate, useI18n, type Locale, type MessageParams } from './i18n';
 import { LanguageSection } from './i18n/LanguageSection';
 import {
@@ -125,7 +136,7 @@ import {
  * compares it with `apps/web/package.json`, so a release that bumps the manifest and forgets this line fails a test
  * rather than displaying a number that is not the build's.
  */
-export const APP_VERSION = '0.9.5';
+export const APP_VERSION = '0.9.6';
 
 type LocalizedMessage = string | { readonly source: string; readonly params: MessageParams };
 const message = (source: string, params: MessageParams): LocalizedMessage => ({ source, params });
@@ -941,7 +952,7 @@ function ProcessTable(props: {
                 <td><CapabilityBadge session={session} /></td>
                 <td className="conversation-cell"><strong className="conversation" title={conversationLabel(session)}>{conversationLabel(session)}</strong><span className="subtle conversation-id" title={session.conversationId ?? undefined}>{session.conversationId ?? t("未关联")}</span></td>
                 <td><strong>{formatDuration(quietMs(session))}</strong><DecisionChip decision={session.lastDecision} tool={session.tool} /></td>
-                <td><code className="prompt-code">{nextPrompt(session, props.config)}</code></td>
+                <td><code className="prompt-code" title={nextPrompt(session, props.config)}>{nextPrompt(session, props.config)}</code></td>
                 <td><SessionActions session={session} busy={props.busy} onPause={props.onPause} onInject={props.onInject} onFocus={props.onFocus} allowReveal={props.allowReveal} onOpenTerminal={props.onOpenTerminal} /></td>
               </tr>
             ))}
@@ -1037,7 +1048,7 @@ function ProcessDetail(props: {
         <div><dt>{t("状态")}</dt><dd><DecisionChip decision={session.lastDecision} tool={session.tool} /></dd></div>
         <div><dt>{t("启动于")}</dt><dd>{time(session.startedAtMs)}</dd></div>
         {session.sessionCwd ? <div className="process-detail__wide"><dt>{t("工作目录")}</dt><dd><code>{session.sessionCwd}</code></dd></div> : null}
-        <div className="process-detail__wide"><dt>{t("下一输入")}</dt><dd><code className="prompt-code">{nextPrompt(session, props.config)}</code></dd></div>
+        <div className="process-detail__wide"><dt>{t("下一输入")}</dt><dd><code className="prompt-code" title={nextPrompt(session, props.config)}>{nextPrompt(session, props.config)}</code></dd></div>
         {session.transportError ? <div className="process-detail__wide"><dt>{t("传输错误")}</dt><dd className="process-detail__error">{transportReason(session.transportError) ?? session.transportError}</dd></div> : null}
       </dl>
 
@@ -2062,6 +2073,7 @@ type MenuLabel = (typeof MENU_LABELS)[number];
 
 /** One row of a dropdown. `role` items without a click are display-only. */
 interface MenuEntry {
+  readonly icon: typeof Home;
   readonly label: string;
   /** Items the desktop bridge performs; absent means "renderer action". */
   readonly action?: keyof DesktopShellBridge | 'back-to-app' | 'hide' | 'about';
@@ -2076,37 +2088,37 @@ interface MenuEntry {
 
 const MENU_ITEMS: Record<MenuLabel, readonly (MenuEntry | 'separator')[]> = {
   文件: [
-    { label: '返回应用', action: 'back-to-app' },
+    { icon: Home, label: '返回应用', action: 'back-to-app' },
     'separator',
     // The desktop app hides to the tray; a plain browser has nothing to hide
     // into, so the item is disabled there rather than doing nothing silently.
-    { label: '隐藏到托盘', action: 'hide', needsBridge: true },
+    { icon: PanelBottomClose, label: '隐藏到托盘', action: 'hide', needsBridge: true },
   ],
   编辑: [
     // The desktop shell performs these on the window's web contents. A plain browser has the OS's own
     // shortcuts for them and no way to reach a window's editing surface, so each item is disabled there with
     // the same reason the view items use — the alternative was six items that responded to a click by doing
     // nothing at all, which is what they did in the desktop app too.
-    { label: '撤销', action: 'undo', needsBridge: true, shortcut: 'Ctrl+Z' },
-    { label: '重做', action: 'redo', needsBridge: true, shortcut: 'Ctrl+Y' },
+    { icon: Undo2, label: '撤销', action: 'undo', needsBridge: true, shortcut: 'Ctrl+Z' },
+    { icon: Redo2, label: '重做', action: 'redo', needsBridge: true, shortcut: 'Ctrl+Y' },
     'separator',
-    { label: '剪切', action: 'cut', needsBridge: true, shortcut: 'Ctrl+X' },
-    { label: '复制', action: 'copy', needsBridge: true, shortcut: 'Ctrl+C' },
-    { label: '粘贴', action: 'paste', needsBridge: true, shortcut: 'Ctrl+V' },
-    { label: '全选', action: 'selectAll', needsBridge: true, shortcut: 'Ctrl+A' },
+    { icon: Scissors, label: '剪切', action: 'cut', needsBridge: true, shortcut: 'Ctrl+X' },
+    { icon: Copy, label: '复制', action: 'copy', needsBridge: true, shortcut: 'Ctrl+C' },
+    { icon: Clipboard, label: '粘贴', action: 'paste', needsBridge: true, shortcut: 'Ctrl+V' },
+    { icon: Scan, label: '全选', action: 'selectAll', needsBridge: true, shortcut: 'Ctrl+A' },
   ],
   视图: [
-    { label: '重新加载', action: 'reload', needsBridge: true, shortcut: 'Ctrl+R' },
+    { icon: RefreshCw, label: '重新加载', action: 'reload', needsBridge: true, shortcut: 'Ctrl+R' },
     'separator',
-    { label: '实际大小', action: 'zoom', delta: 0, needsBridge: true, shortcut: 'Ctrl+0' },
-    { label: '放大', action: 'zoom', delta: 1, needsBridge: true, shortcut: 'Ctrl+=' },
-    { label: '缩小', action: 'zoom', delta: -1, needsBridge: true, shortcut: 'Ctrl+-' },
+    { icon: Ratio, label: '实际大小', action: 'zoom', delta: 0, needsBridge: true, shortcut: 'Ctrl+0' },
+    { icon: ZoomIn, label: '放大', action: 'zoom', delta: 1, needsBridge: true, shortcut: 'Ctrl+=' },
+    { icon: ZoomOut, label: '缩小', action: 'zoom', delta: -1, needsBridge: true, shortcut: 'Ctrl+-' },
     'separator',
-    { label: '切换全屏', action: 'toggleFullScreen', needsBridge: true, shortcut: 'F11' },
+    { icon: Maximize, label: '切换全屏', action: 'toggleFullScreen', needsBridge: true, shortcut: 'F11' },
   ],
   帮助: [
-    { label: '项目主页', url: 'https://github.com/dieWehmut/Selbstlauf' },
-    { label: '关于 Selbstlauf', action: 'about' },
+    { icon: SquareArrowOutUpRight, label: '项目主页', url: 'https://github.com/dieWehmut/Selbstlauf' },
+    { icon: Info, label: '关于 Selbstlauf', action: 'about' },
   ],
 };
 
@@ -2129,38 +2141,72 @@ function TitleBar(props: {
   readonly bridge: DesktopBridge | null;
   readonly onAction: (entry: MenuEntry) => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [openMenu, setOpenMenu] = useState<MenuLabel | null>(null);
-  /** The open dropdown, so a press inside it is not mistaken for a press outside. */
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menusRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocus = useRef<'first' | 'last' | null>(null);
   const shell = props.bridge?.shell;
 
-  // Clicking anywhere outside, or pressing Escape, dismisses the open dropdown.
+  const trigger = (label: MenuLabel) =>
+    menusRef.current?.querySelectorAll<HTMLButtonElement>('.titlebar__menu-button')[MENU_LABELS.indexOf(label)];
+  const enabledItems = () =>
+    Array.from(menusRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled') ?? []);
+
+  useLayoutEffect(() => {
+    if (openMenu === null || !pendingFocus.current) return;
+    const items = enabledItems();
+    (items.at(pendingFocus.current === 'last' ? -1 : 0) ?? trigger(openMenu))?.focus();
+    pendingFocus.current = null;
+  }, [openMenu]);
+
   useEffect(() => {
     if (openMenu === null) return undefined;
-    const close = (event: MouseEvent) => {
-      // Ignore presses that start inside the menu. Closing on the mousedown of the
-      // item itself unmounted the menu before the item's onClick could run, so a
-      // mouse click on 返回应用 or 隐藏到托盘 did nothing at all — the menu just
-      // vanished. Keyboard activation worked, which is why the unit tests passed:
-      // `fireEvent.click` fires no mousedown.
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      setOpenMenu(null);
+    const closeOutside = (event: Event) => {
+      if (event.target instanceof Node && !menusRef.current?.contains(event.target)) setOpenMenu(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenMenu(null);
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      trigger(openMenu)?.focus();
+      setOpenMenu(null);
     };
-    // `mousedown` rather than `click`, so the menu closes on the press that
-    // starts outside it instead of waiting for a full click.
-    document.addEventListener('mousedown', close);
+    document.addEventListener('mousedown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', close);
+      document.removeEventListener('mousedown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [openMenu]);
 
-  const open = openMenu === null ? null : MENU_ITEMS[openMenu];
+  const onMenuKey = (event: React.KeyboardEvent, label: MenuLabel) => {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const key = event.key;
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      event.preventDefault();
+      const offset = key === 'ArrowRight' ? 1 : -1;
+      const next = MENU_LABELS[(MENU_LABELS.indexOf(label) + offset + MENU_LABELS.length) % MENU_LABELS.length];
+      if (openMenu === null) trigger(next)?.focus();
+      else {
+        pendingFocus.current = 'first';
+        setOpenMenu(next);
+      }
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    const fromEnd = key === 'ArrowUp' || key === 'End';
+    if (openMenu !== label) {
+      pendingFocus.current = fromEnd ? 'last' : 'first';
+      setOpenMenu(label);
+      return;
+    }
+    const items = enabledItems();
+    const index = items.findIndex((item) => item === event.target);
+    if (index < 0 || key === 'Home' || key === 'End') items.at(fromEnd ? -1 : 0)?.focus();
+    else items[(index + (fromEnd ? -1 : 1) + items.length) % items.length]?.focus();
+  };
 
   return (
     <div className="titlebar" role="toolbar" aria-label={t("窗口工具栏")}>
@@ -2169,6 +2215,8 @@ function TitleBar(props: {
         type="button"
         title={props.sidebarCompact ? t("展开侧栏") : t("收起侧栏")}
         aria-label={props.sidebarCompact ? t("展开侧栏") : t("收起侧栏")}
+        aria-controls="watchdog-sidebar"
+        aria-expanded={!props.sidebarCompact}
         onClick={props.onToggleSidebar}
       >
         {props.sidebarCompact ? <PanelLeftOpen size={17} /> : <PanelLeft size={17} />}
@@ -2196,11 +2244,11 @@ function TitleBar(props: {
         <ArrowRight size={17} />
       </button>
 
-      <div className="titlebar__menus">
+      <div className="titlebar__menus" ref={menusRef}>
         {MENU_LABELS.map((label) => {
           const entries = MENU_ITEMS[label];
           return (
-            <div className="titlebar__menu" key={label}>
+            <div className="titlebar__menu" key={label} onKeyDown={(event) => onMenuKey(event, label)}>
               <button
                 className={openMenu === label ? 'titlebar__menu-button is-open' : 'titlebar__menu-button'}
                 type="button"
@@ -2212,7 +2260,7 @@ function TitleBar(props: {
                 {t(label)}
               </button>
               {openMenu === label && (
-                <div className="titlebar__dropdown" role="menu" aria-label={t(label)} ref={menuRef}>
+                <div className="titlebar__dropdown" role="menu" aria-label={t(label)}>
                   {entries.map((entry, index) => {
                     if (entry === 'separator') {
                       return <div className="titlebar__separator" role="separator" key={`sep-${index}`} />;
@@ -2236,6 +2284,7 @@ function TitleBar(props: {
                           props.onAction(entry);
                         }}
                       >
+                        <entry.icon size={15} aria-hidden="true" />
                         <span>{t(entry.label)}</span>
                         {entry.shortcut && <span className="titlebar__shortcut">{entry.shortcut}</span>}
                       </button>
@@ -2327,6 +2376,17 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
   const theme = resolveTheme(themePreference, prefersLight);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCompact, setSidebarCompact] = useState(false);
+  const [drawerMode, setDrawerMode] = useState(() => window.matchMedia?.('(max-width: 960px)').matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(max-width: 960px)');
+    if (!query) return;
+    const update = () => {
+      setDrawerMode(query.matches);
+      if (!query.matches) setSidebarOpen(false);
+    };
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
   /** The session shown on the 进程详情 page, chosen from the sidebar list. */
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   /** The sidebar list's own filter, kept out of the page's state. */
@@ -2666,8 +2726,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
       return;
     }
     if (entry.action === 'about') {
-      navigate('settings');
-      setSidebarOpen(false);
+      openSettings('account');
       return;
     }
     if (entry.action === 'hide') {
@@ -2846,13 +2905,17 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
 
     const previousOverflow = document.body.style.overflow;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSidebarOpen(false);
+      if (event.key === 'Escape' && !event.defaultPrevented) setSidebarOpen(false);
     };
     document.body.style.overflow = 'hidden';
+    const opener = document.activeElement;
+    const drawer = document.getElementById('watchdog-sidebar');
+    drawer?.querySelector<HTMLElement>('.sidebar-close')?.focus({ preventScroll: true });
     window.addEventListener('keydown', closeOnEscape);
 
     return () => {
       document.body.style.overflow = previousOverflow;
+      if (opener instanceof HTMLElement && drawer?.contains(document.activeElement)) opener.focus({ preventScroll: true });
       window.removeEventListener('keydown', closeOnEscape);
     };
   }, [sidebarOpen]);
@@ -3280,14 +3343,18 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
    * The title bar spans the full width either way, so it stays at the top regardless.
    */
   const settingsMode = page === 'settings';
+  const workspace = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (workspace.current) workspace.current.scrollTop = 0;
+  }, [page, settingsSection]);
 
   return (
     <div className={`app-shell ${sidebarCompact ? 'app-shell--compact' : ''} ${settingsMode ? 'app-shell--settings' : ''}`}>
       {/* Row 1 spans both grid columns: it is the window's title bar, so the
           sidebar must not sit beside it. */}
       <TitleBar
-        sidebarCompact={sidebarCompact}
-        onToggleSidebar={() => setSidebarCompact((current) => !current)}
+        sidebarCompact={drawerMode ? !sidebarOpen : sidebarCompact}
+        onToggleSidebar={() => drawerMode ? setSidebarOpen(!sidebarOpen) : setSidebarCompact(!sidebarCompact)}
         canGoBack={history.back.length > 0}
         canGoForward={history.forward.length > 0}
         onBack={goBack}
@@ -3355,7 +3422,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
       </aside>
       )}
 
-      <main className="workspace">
+      <main ref={workspace} className="workspace">
         {preferenceError && <p className="notice notice--error" role="alert">{messageText(preferenceError, locale)}</p>}
         <header className="topbar"><div className="topbar__title"><button className="mobile-menu icon-button" type="button" aria-label={t("打开菜单")} aria-controls="watchdog-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}><Menu size={20} /></button><div><span className="eyebrow">{t("Local control")}</span><h1>{page === 'overview' ? t("进程监控") : page === 'process' ? t("进程详情") : page === 'agents' ? t("智能体窗口") : page === 'timeline' ? t("事件记录") : t("Watchdog 设置")}</h1></div></div><div className="topbar__actions"><button className="button button--primary agent-launch-button" type="button" aria-label={t("启动智能体")} onClick={() => setLauncherOpen(true)}><CirclePlay size={16} />{t("启动智能体")}</button><span className="poll-age"><Activity size={14} />{health.lastPollAtMs === null ? t("尚未轮询") : t("轮询 {duration} 前", { duration: formatDuration(Math.max(0, Date.now() - health.lastPollAtMs)) })}</span>{config.dryRun && <span className="mode-badge"><ShieldAlert size={15} />{t("DRY RUN")}</span>}<button className="icon-button" type="button" title={t("刷新")} aria-label={t("刷新")} onClick={() => void refresh()}><RefreshCw size={17} /></button>{health.running ? <button className="button button--stop" type="button" onClick={() => void emergencyStop()} disabled={saving}><Power size={16} />{t("紧急停止")}</button> : <button className="button button--start" type="button" onClick={() => void startWatchdog()} disabled={saving}><CirclePlay size={16} />{t("启动 Watchdog")}</button>}</div></header>
 
