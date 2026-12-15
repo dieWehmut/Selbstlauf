@@ -17,21 +17,27 @@
 
 .pref-field__label {
   display: block;
-  margin-bottom: 7px;
+  margin-bottom: 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .pref-number {
   width: 96px;
+  max-width: 100%;
   min-height: 34px;
   padding: 0 10px;
   border: 1px solid var(--line-whisper);
   border-radius: var(--radius-sm);
+  outline: none;
   color: var(--text);
   background: var(--panel-soft);
   font: 12px var(--mono);
+  font-variant-numeric: tabular-nums;
   text-align: right;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
 }
 
 .settings-section textarea {
@@ -45,12 +51,23 @@
   color: var(--text);
   background: var(--panel-soft);
   font: 12px/1.6 var(--mono);
-  transition: border-color .16s ease, box-shadow .16s ease;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
 }
 
-.settings-section textarea:focus {
+.pref-number:hover:not(:disabled):not(:focus),
+.settings-section textarea:hover:not(:disabled):not(:focus),
+.settings-section select:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line-whisper));
+  background-color: color-mix(in srgb, var(--accent) 5%, var(--panel-soft));
+}
+
+.pref-number:focus,
+.settings-section textarea:focus,
+.settings-section select:focus {
   border-color: color-mix(in srgb, var(--accent) 62%, transparent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
 }
 
 .settings-section select {
@@ -62,6 +79,7 @@
   color: var(--text);
   background: var(--panel-soft);
   font: 12px var(--mono);
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
 }
 
 .pref-actions {
@@ -75,6 +93,9 @@
 .pref-result {
   margin: 14px 0 0;
   white-space: normal;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .pref-rows {
@@ -87,10 +108,23 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  min-width: 0;
   padding: 12px 2px;
   border-top: 1px solid var(--line-whisper);
   color: var(--text);
   font-size: 13px;
+  line-height: 1.45;
+  transition: background-color .16s ease;
+}
+
+.pref-row:hover,
+.pref-row:focus-within {
+  border-radius: var(--radius-xs);
+  background-color: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+
+.pref-row > :first-child {
+  min-width: 0;
 }
 
 .pref-row:first-child {
@@ -98,8 +132,12 @@
 }
 
 .pref-row__value {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--muted);
   font: 12px var(--mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   text-align: right;
 }
@@ -115,24 +153,35 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
   padding: 9px 12px;
   border: 1px solid var(--line-whisper);
   border-radius: var(--radius-sm);
   background: var(--panel-soft);
   color: var(--text);
   font: 12px var(--mono);
+  line-height: 1.5;
   overflow-wrap: anywhere;
+  transition: border-color .16s ease, background-color .16s ease;
+}
+
+.pref-list__item:hover,
+.pref-list__item:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line-whisper));
+  background-color: color-mix(in srgb, var(--accent) 5%, var(--panel-soft));
 }
 
 .pref-inline {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 16px;
 }
 
 .pref-inline input {
   flex: 1 1 auto;
+  min-width: 0;
 }
 
 .goal-status-settings {
@@ -145,10 +194,37 @@
   border-radius: var(--radius-sm);
   min-width: 0;
 }
-.goal-status-settings legend { color: var(--text); font-size: 12px; }
+.goal-status-settings legend {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .goal-status-settings .section-hint { flex-basis: 100%; margin: 0; }
-.goal-status-settings label { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
-.goal-status-settings input { accent-color: var(--accent); }
+
+.goal-status-settings label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color .16s ease;
+}
+
+.goal-status-settings label:hover {
+  color: var(--accent-strong);
+}
+
+.goal-status-settings input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.goal-status-settings input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
 
 .pref-links {
   display: flex;
@@ -159,12 +235,33 @@
 
 .pref-links a {
   text-decoration: none;
+  text-underline-offset: 3px;
+  transition: color .16s ease;
+}
+
+.pref-links a:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.pref-links a:focus-visible {
+  border-radius: var(--radius-xs);
+  color: var(--accent-strong);
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+  text-decoration: underline;
 }
 
 /* ---------- Density ---------- */
 :root[data-density='compact'] .settings-section { padding: 15px 16px; }
 :root[data-density='compact'] .appearance-row { padding: 10px 2px; }
 :root[data-density='compact'] .process-table td { padding: 10px 16px; }
+:root[data-density='compact'] .pref-actions { margin-top: 16px; }
+:root[data-density='compact'] .pref-rows { margin-top: 14px; }
+:root[data-density='compact'] .pref-row { padding: 9px 2px; }
+:root[data-density='compact'] .pref-list { gap: 6px; margin-top: 12px; }
+:root[data-density='compact'] .pref-list__item { padding: 7px 10px; }
+:root[data-density='compact'] .shortcuts-table td { padding: 9px 12px; }
 
 /* ---------- The desktop pet ornament ---------- */
 .workspace-pet {
@@ -206,9 +303,9 @@
 .shortcuts-table th {
   padding: 10px 14px;
   border-bottom: 1px solid var(--line-soft);
-  color: var(--faint);
-  font: 10px var(--mono);
-  font-weight: 400;
+  color: var(--muted);
+  font: 11px var(--mono);
+  font-weight: 500;
   text-align: left;
   text-transform: uppercase;
   letter-spacing: .04em;
@@ -219,7 +316,17 @@
   border-bottom: 1px solid var(--line-whisper);
   color: var(--text);
   font-size: 12px;
+  line-height: 1.45;
   vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.shortcuts-table tbody tr {
+  transition: background-color .16s ease;
+}
+
+.shortcuts-table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 
 .shortcuts-table tbody tr:last-child td { border-bottom: 0; }
@@ -236,6 +343,41 @@
 }
 
 @media (max-width: 700px) {
+  .pref-actions { gap: 8px; margin-top: 16px; }
   .pref-actions .button { flex: 1 1 100%; }
+  .pref-row { align-items: flex-start; flex-wrap: wrap; gap: 4px 12px; padding: 10px 2px; }
+  .pref-row__value { text-align: left; }
+  .pref-list__item { align-items: flex-start; flex-wrap: wrap; gap: 6px 10px; padding: 8px 10px; }
+  .pref-inline { align-items: stretch; flex-direction: column; }
+  .pref-inline input { flex: 0 0 auto; width: 100%; }
+  .goal-status-settings { gap: 10px 16px; margin-top: 16px; padding: 12px; }
+  .shortcuts-table { display: block; overflow-x: auto; }
+  .shortcuts-table th,
+  .shortcuts-table td { padding: 9px 10px; }
   .workspace-pet { right: 14px; bottom: 14px; }
+}
+
+@media (max-width: 480px) {
+  .pref-row { flex-direction: column; }
+  .pref-list__item { flex-direction: column; }
+  .goal-status-settings { align-items: flex-start; flex-direction: column; }
+  .goal-status-settings .section-hint { flex-basis: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pref-number,
+  .settings-section textarea,
+  .settings-section select,
+  .pref-row,
+  .pref-list__item,
+  .goal-status-settings label,
+  .pref-links a,
+  .shortcuts-table tbody tr,
+  .workspace-pet {
+    transition: none;
+  }
+
+  .workspace-pet.is-pulsing {
+    transform: none;
+  }
 }

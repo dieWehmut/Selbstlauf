@@ -44,17 +44,27 @@ export function SidebarProcessList(props: {
 
   return (
     <div className="sidebar-processes">
-      <div className="sidebar-processes__title"><strong>{t('智能体')}</strong><span>{props.sessions.length}</span></div>
+      <div className="sidebar-processes__title"><strong>{t('智能体')}</strong><span>{query ? `${visible.length} / ${props.sessions.length}` : props.sessions.length}</span></div>
       <div className="sidebar-processes__search">
         <input type="search" aria-label={t('搜索进程')} placeholder={t('搜索项目或会话…')}
           value={props.filter} onChange={(event) => props.onFilterChange(event.target.value)}
-          onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }} />
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape' && props.filter) {
+              event.preventDefault();
+              props.onFilterChange('');
+            }
+            if (event.key === 'Enter' && query && visible.length === 1) {
+              event.preventDefault();
+              props.onSelect(visible[0]);
+            }
+          }} />
       </div>
       <div className="sidebar-processes__scroll" role="group" aria-label={t('进程列表')}>
         {groups.length === 0 && <p className="sidebar-processes__empty">{query ? t('没有匹配的进程') : t('尚未发现进程')}</p>}
         {groups.map((group) => (
           <section className="sidebar-processes__group" key={group.id}>
-            <button type="button" className="sidebar-processes__heading" aria-expanded={isOpen(group.id)} onClick={() => toggle(group.id)}>
+            <button type="button" className="sidebar-processes__heading" disabled={!!query} aria-expanded={isOpen(group.id)} onClick={() => toggle(group.id)}>
               {isOpen(group.id) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               {group.id === 'windows' ? <Monitor size={14} /> : <Terminal size={14} />}
               <span>{group.label}</span><span className="sidebar-group__count">{group.projects.reduce((sum, project) => sum + project.sessions.length, 0)}</span>

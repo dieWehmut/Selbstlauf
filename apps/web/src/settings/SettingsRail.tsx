@@ -129,9 +129,21 @@ export function SettingsRail(props: SettingsRailProps) {
           aria-label={t("搜索设置")}
           placeholder={t("搜索设置…")}
           value={query}
-          // Inside the settings form, so Enter must not submit it.
           onKeyDown={(event) => {
-            if (event.key === 'Enter') event.preventDefault();
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape' && query) {
+              event.preventDefault();
+              setQuery('');
+            }
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              if (needle && visibleEntries.length === 1) props.onSelect(visibleEntries[0].id);
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              const tabs = event.currentTarget.closest('.settings-rail')?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+              if (tabs?.length) tabs[event.key === 'ArrowDown' ? 0 : tabs.length - 1].focus();
+            }
           }}
           onChange={(event) => setQuery(event.target.value)}
         />
