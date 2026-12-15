@@ -35,7 +35,7 @@ const demoURL = `http://${serverHost}:${demoPort}`;
 const liveURL = `http://${serverHost}:${livePort}`;
 
 /** Specs that need the real client, and so run on the live server. */
-const liveSpecs = /(service-outage|no-service|extreme-content|scale|monitor-tools)\.spec\.ts$/u;
+const liveSpecs = /(service-outage|no-service|phone-pairing|extreme-content|scale|monitor-tools)\.spec\.ts$/u;
 
 /** The live server must not inherit the demo switch from the shell that started the run. */
 const liveEnv = { ...process.env };

@@ -1,17 +1,58 @@
-/* Phone pairing embeds the desktop service's own page, so the panel here is only
-   the frame around it: status line, iframe, and the stalled-service notice. */
-
-.phone-pairing__status {
-  margin: 14px 0 0;
-}
-
-.phone-pairing__frame-wrap {
-  margin-top: 14px;
+.phone-pairing__panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  margin: 18px 0;
+  padding: 16px;
   border: 1px solid var(--line-whisper);
   border-radius: var(--radius-sm);
   background: var(--panel-soft);
-  /* The embedded page scrolls inside the iframe; the frame itself never grows
-     past the height the settings column can afford. */
+}
+
+.phone-pairing__service {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.phone-pairing__service .state-chip {
+  max-width: 100%;
+  margin: 0;
+  white-space: normal;
+  font: 12px/1.5 var(--ui-font, sans-serif);
+}
+
+.phone-pairing__service .state-chip__dot { flex-shrink: 0; }
+
+.phone-pairing__service code {
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.phone-pairing__notice {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.phone-pairing__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.phone-pairing__actions a { text-decoration: none; }
+
+.phone-pairing__frame-wrap {
+  margin: 0 0 18px;
+  border: 1px solid var(--line-whisper);
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -22,27 +63,9 @@
   border: 0;
 }
 
-.phone-pairing__notice {
-  margin-top: 16px;
-  border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--red) 7%, var(--panel-soft));
-  padding: 14px 16px;
-}
-
-.phone-pairing__notice p {
-  margin: 0;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.phone-pairing__notice .pref-actions {
-  margin-top: 12px;
-}
-
 @media (max-width: 600px) {
-  .phone-pairing__frame {
-    height: 420px;
-  }
+  .phone-pairing__panel { padding: 12px; }
+  .phone-pairing__actions { width: 100%; }
+  .phone-pairing__actions .button { flex: 1 1 auto; }
+  .phone-pairing__frame { height: 420px; }
 }

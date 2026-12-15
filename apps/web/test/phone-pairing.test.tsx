@@ -30,6 +30,11 @@ describe('phone pairing section', () => {
     const embed = frame();
     expect(embed).toHaveAttribute('src', 'http://127.0.0.1:48921/pairing?embed=1');
     expect(embed).toHaveClass('phone-pairing__frame');
+    expect(embed).not.toBeVisible();
+    const fallback = screen.getByRole('link', { name: '在浏览器中打开' });
+    expect(fallback).toHaveAttribute('href', 'http://127.0.0.1:48921/pairing');
+    expect(fallback).toHaveAttribute('target', '_blank');
+    expect(fallback).toHaveAttribute('rel', 'noopener noreferrer');
     const style = getComputedStyle(embed);
     expect(style.width).toBe('100%');
     expect(style.height).toBe('460px');
@@ -55,6 +60,7 @@ describe('phone pairing section', () => {
     render(<PhonePairingSection />);
     announce();
     expect(screen.getByRole('status')).toHaveTextContent('配对服务已就绪');
+    expect(frame()).toBeVisible();
     expect(frame().closest('[aria-busy]')).toHaveAttribute('aria-busy', 'false');
     act(() => { vi.advanceTimersByTime(10_000); });
     expect(screen.queryByRole('alert')).toBeNull();
@@ -67,7 +73,10 @@ describe('phone pairing section', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     act(() => { vi.advanceTimersByTime(1); });
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('未收到配对服务的响应。请在 Windows 电脑上运行 Open.cmd 启动电脑端，然后点击重新加载。');
+    expect(alert).toHaveTextContent('Open.cmd');
+    expect(screen.queryByTitle('Selbstlauf 手机配对')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('配对页面未就绪');
+    expect(screen.getByRole('link', { name: '在浏览器中打开' })).toBeVisible();
     expect(screen.getByRole('button', { name: '重新加载' })).toBeEnabled();
   });
 
@@ -105,6 +114,7 @@ describe('phone pairing section', () => {
   it('shows the demo note instead of contacting a service that is not there', () => {
     render(<PhonePairingSection demo />);
     expect(screen.getByRole('note')).toHaveTextContent('演示模式不提供手机配对。');
+    expect(screen.queryByRole('link')).toBeNull();
     expect(screen.queryByTitle('Selbstlauf 手机配对')).toBeNull();
     act(() => { vi.advanceTimersByTime(10_000); });
     expect(screen.queryByRole('alert')).toBeNull();
