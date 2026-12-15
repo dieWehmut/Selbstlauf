@@ -1,4 +1,3 @@
-import { rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -128,15 +127,6 @@ async function readExistingRecord(environment: NodeJS.ProcessEnv): Promise<Watch
   }
 }
 
-/** Remove a record left behind by a crashed service so a fresh start can claim the PID file. */
-async function clearStaleRecord(environment: NodeJS.ProcessEnv): Promise<void> {
-  try {
-    await rm(join(resolveStateDirectory(environment), 'watchdog.pid.json'), { force: true });
-  } catch {
-    // A missing LOCALAPPDATA means there is no record directory to clean up.
-  }
-}
-
 export async function startBundledService(
   options: StartBundledServiceOptions,
 ): Promise<BundledServiceHost> {
@@ -151,7 +141,8 @@ export async function startBundledService(
     if (await probeHealth(origin)) {
       return { origin, pid: existing.pid, reused: true, stop: async () => undefined };
     }
-    await clearStaleRecord(environment);
+    // An idle or starting service can miss a probe. Only the watchdog can
+    // establish that the recorded owner exited and claim its record safely.
   }
 
   const loadServiceModule = options.loadServiceModule ?? loadWatchdogServiceModule;

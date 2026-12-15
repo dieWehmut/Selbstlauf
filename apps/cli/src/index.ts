@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
+import { claimWatchdogRecord } from './lifecycle/watchdog-record.js';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
@@ -168,8 +169,9 @@ export async function startWatchdogProcess(
     throw error;
   }
   const pidFile = join(stateDirectory, 'watchdog.pid.json');
+  let releaseRecord: () => Promise<void>;
   try {
-    await writeFile(
+    releaseRecord = await claimWatchdogRecord(
       pidFile,
       `${JSON.stringify({
         pid: process.pid,
@@ -181,7 +183,6 @@ export async function startWatchdogProcess(
         entry: 'watchdog',
         ...(remoteControl.gateway === undefined ? {} : { remotePort: new URL(remoteControl.gateway.url()).port }),
       }, null, 2)}\n`,
-      { encoding: 'utf8', mode: 0o600, flag: 'wx' },
     );
   } catch (error) {
     await Promise.allSettled([remoteControl.stop(), controller?.stop(), agents.stop(), server.stop()]);
@@ -202,7 +203,6 @@ export async function startWatchdogProcess(
   const stop = async () => {
     if (stopped) return;
     stopped = true;
-    const { rm } = await import('node:fs/promises');
     try {
       await releaseComponents([
         () => remoteControl.stop(),
@@ -212,13 +212,12 @@ export async function startWatchdogProcess(
       ]);
     } finally {
       // The PID record is what a later start checks, so removing it cannot be skipped.
-      await rm(pidFile, { force: true });
+      await releaseRecord();
     }
   };
   uninstallProcess = async () => {
     if (stopped) return;
     stopped = true;
-    const { rm } = await import('node:fs/promises');
     try {
       await releaseComponents([
         () => remoteControl.stop(),
@@ -226,7 +225,7 @@ export async function startWatchdogProcess(
         () => server.stop(),
       ]);
     } finally {
-      await rm(pidFile, { force: true });
+      await releaseRecord();
     }
   };
   return {

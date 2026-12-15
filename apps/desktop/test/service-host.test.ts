@@ -151,7 +151,7 @@ test('adopts a healthy recorded service instead of starting another', async () =
   }
 });
 
-test('replaces a stale record whose service no longer answers', async () => {
+test('leaves ownership checks to the watchdog after a failed health probe', async () => {
   const root = await mkdtemp(join(tmpdir(), 'desktop-stale-'));
   const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
   await mkdir(stateDirectory, { recursive: true });
@@ -180,7 +180,7 @@ test('replaces a stale record whose service no longer answers', async () => {
     assert.equal(host.reused, false);
     assert.equal(host.origin, 'http://127.0.0.1:49001');
     const { existsSync } = await import('node:fs');
-    assert.equal(existsSync(recordPath), false, 'the stale record is removed before the new service claims it');
+    assert.equal(existsSync(recordPath), true, 'a health timeout does not establish process exit');
     await host.stop();
     assert.equal(stopped, 1);
   } finally {
