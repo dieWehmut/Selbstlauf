@@ -93,7 +93,7 @@ export function PhonePairingSection(props: { readonly demo?: boolean }) {
         <p role="note">{t('演示模式不提供手机配对。')}</p>
       ) : (
         <>
-          <p className="section-hint">{t('用手机扫描本机配对页面上的二维码。')}</p>
+          <p className="section-hint">{t('用手机扫描本机配对页面上的 QR 码。')}</p>
           <PairingPanel />
           <p className="section-hint">{t('局域网网关的监听地址、端口与配对码在「手机远控」分区设置。')}</p>
         </>
