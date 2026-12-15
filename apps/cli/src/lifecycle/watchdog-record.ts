@@ -24,6 +24,28 @@ function ownerExited(text: string): boolean {
   }
 }
 
+/**
+ * Reserve startup before either listener writes config or pairing state. A
+ * losing start must leave a running service's settings unchanged. Keep the
+ * public PID record reserved for fully initialized listeners with real ports.
+ */
+export async function reserveWatchdogStart(path: string): Promise<() => Promise<void>> {
+  const release = await claimWatchdogRecord(path + '.starting', JSON.stringify({ pid: process.pid, entry: 'watchdog' }));
+  try {
+    await lstat(path);
+    const previous = await readRecord(path);
+    if (previous === null || !ownerExited(previous)) {
+      throw Object.assign(new Error('Cannot claim watchdog record: ' + path), { code: 'EEXIST', path });
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      await release();
+      throw error;
+    }
+  }
+  return release;
+}
+
 async function publish(candidate: string, path: string): Promise<void> {
   try {
     // An exclusive hard link publishes complete JSON in a single operation.

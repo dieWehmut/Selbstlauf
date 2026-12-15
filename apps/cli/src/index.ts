@@ -1,5 +1,5 @@
 import { mkdir } from 'node:fs/promises';
-import { claimWatchdogRecord } from './lifecycle/watchdog-record.js';
+import { claimWatchdogRecord, reserveWatchdogStart } from './lifecycle/watchdog-record.js';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
@@ -55,6 +55,21 @@ export async function startWatchdogProcess(
 ): Promise<WatchdogProcess> {
   const stateDirectory = options.stateDirectory ?? defaultStateDirectory();
   await mkdir(stateDirectory, { recursive: true });
+  const pidFile = join(stateDirectory, 'watchdog.pid.json');
+  const releaseStart = await reserveWatchdogStart(pidFile);
+  try {
+    return await startReservedWatchdog(stateDirectory, pidFile, options, sessions);
+  } finally {
+    await releaseStart();
+  }
+}
+
+async function startReservedWatchdog(
+  stateDirectory: string,
+  pidFile: string,
+  options: WatchdogProcessOptions,
+  sessions?: SessionController,
+): Promise<WatchdogProcess> {
   const configStore = new ConfigStore(join(stateDirectory, 'config.json'));
   const auditStore = new AuditStore(join(stateDirectory, 'audit.jsonl'));
   const claudeLeasePath = join(stateDirectory, 'claude-leases.json');
@@ -168,7 +183,6 @@ export async function startWatchdogProcess(
     await Promise.allSettled([remoteControl.stop(), agents.stop(), server.stop()]);
     throw error;
   }
-  const pidFile = join(stateDirectory, 'watchdog.pid.json');
   let releaseRecord: () => Promise<void>;
   try {
     releaseRecord = await claimWatchdogRecord(

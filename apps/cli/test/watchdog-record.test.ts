@@ -63,6 +63,16 @@ test('live, ambiguous and foreign records block startup without being changed', 
   assert.deepEqual(await readdir(stateDirectory), ['watchdog.pid.json']);
 });
 
+test('competing startup cannot change config or remote settings before claiming ownership', async (t) => {
+  const { stateDirectory, path } = await fixture(t);
+  await writeFile(path, record(process.pid));
+  await assert.rejects(startWatchdogProcess({
+    stateDirectory, port: 0, remote: { host: '127.0.0.1', port: 0 },
+  }), { code: 'EEXIST' });
+  assert.deepEqual(await readdir(stateDirectory), ['watchdog.pid.json']);
+  assert.equal(await readFile(path, 'utf8'), record(process.pid));
+});
+
 test('shutdown preserves a replacement record', async (t) => {
   const { path } = await fixture(t);
   const release = await claimWatchdogRecord(path, record(process.pid));
