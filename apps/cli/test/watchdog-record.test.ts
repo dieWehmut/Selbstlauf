@@ -73,6 +73,36 @@ test('competing startup cannot change config or remote settings before claiming 
   assert.equal(await readFile(path, 'utf8'), record(process.pid));
 });
 
+test('the PID record and /api/health share a random per-start token', async (t) => {
+  const { stateDirectory, path } = await fixture(t);
+  const sessions = {
+    list: () => [], pause: () => false, resume: () => false,
+    inject: () => ({ ok: false as const, error: 'no sessions' }),
+  };
+  const first = await startWatchdogProcess({ stateDirectory, port: 0 }, sessions);
+  let firstToken: unknown;
+  try {
+    const saved = JSON.parse(await readFile(path, 'utf8')) as { token?: unknown };
+    firstToken = saved.token;
+    assert.equal(typeof firstToken, 'string');
+    assert.match(firstToken as string, /^[0-9a-f]{64}$/u);
+    const health = await fetch(first.server.url() + '/api/health').then((response) => response.json()) as { token?: unknown };
+    assert.equal(health.token, firstToken);
+  } finally {
+    await first.stop();
+  }
+  const second = await startWatchdogProcess({ stateDirectory, port: 0 }, sessions);
+  try {
+    const saved = JSON.parse(await readFile(path, 'utf8')) as { token?: unknown };
+    assert.equal(typeof saved.token, 'string');
+    assert.notEqual(saved.token, firstToken, 'each start must get a fresh token');
+    const health = await fetch(second.server.url() + '/api/health').then((response) => response.json()) as { token?: unknown };
+    assert.equal(health.token, saved.token);
+  } finally {
+    await second.stop();
+  }
+});
+
 test('shutdown preserves a replacement record', async (t) => {
   const { path } = await fixture(t);
   const release = await claimWatchdogRecord(path, record(process.pid));

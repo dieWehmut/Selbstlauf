@@ -105,7 +105,7 @@ export interface StartBundledServiceOptions extends ResolveDistributionOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly port?: number;
   readonly loadServiceModule?: (entry: string) => Promise<WatchdogServiceModule>;
-  readonly probeHealth?: (origin: string) => Promise<boolean>;
+  readonly probeHealth?: (origin: string, token: string) => Promise<boolean>;
   readonly ptyBackend?: DesktopPtyBackend;
 }
 
@@ -131,14 +131,14 @@ export async function startBundledService(
   options: StartBundledServiceOptions,
 ): Promise<BundledServiceHost> {
   const environment = options.environment ?? process.env;
-  const probeHealth = options.probeHealth ?? ((origin: string) => waitForHealth(origin));
+  const probeHealth = options.probeHealth ?? ((origin: string, token: string) => waitForHealth(origin, { token }));
   const distribution = resolveBundledDistribution(options);
   assertBundledDistribution(distribution);
 
   const existing = await readExistingRecord(environment);
   if (existing !== null) {
     const origin = watchdogOrigin(existing.port);
-    if (await probeHealth(origin)) {
+    if (await probeHealth(origin, existing.token)) {
       return { origin, pid: existing.pid, reused: true, stop: async () => undefined };
     }
     // An idle or starting service can miss a probe. Only the watchdog can

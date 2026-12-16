@@ -45,8 +45,12 @@ export interface TrayDependencies {
 }
 
 export interface TrayActions {
-  /** The window the tray shows; null before one exists or after it is gone. */
-  window(): TrayWindow | null;
+  /**
+   * The window the tray shows; null before one exists or after it is gone.
+   *
+   * May be a promise when the caller has to recreate and load the window first.
+   */
+  window(): TrayWindow | null | Promise<TrayWindow | null>;
   /** Tell the renderer to switch page/section. */
   send(command: RendererCommand, section?: string): void;
   /** Read the real startup-task state; null when the service is unreachable. */
@@ -78,6 +82,29 @@ export interface TrayController {
   destroy(): void;
 }
 
+function isPromiseLike(value: TrayWindow | null | Promise<TrayWindow | null>): value is Promise<TrayWindow | null> {
+  return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
+}
+
+/**
+ * Reveal the main window, then optionally run a follow-up action.
+ *
+ * When the window has to be recreated, `window()` resolves only after the new page has loaded.
+ * Waiting for that before `send` is what keeps 设置/关于 from firing into an empty webContents.
+ */
+function revealWindow(actions: Pick<TrayActions, 'window'>, follow?: () => void): Promise<void> {
+  const target = actions.window();
+  if (isPromiseLike(target)) {
+    return target.then((resolved) => {
+      showWindow(resolved);
+      follow?.();
+    }, () => undefined);
+  }
+  showWindow(target);
+  follow?.();
+  return Promise.resolve();
+}
+
 /** The tray menu template.
  *
  * `state.installed` is whatever the service last reported: an unreachable
@@ -88,10 +115,12 @@ export function buildTrayMenuTemplate(
   state: { readonly installed: boolean | null },
   locale: DesktopLocale = DEFAULT_DESKTOP_LOCALE,
 ): MenuItemTemplate[] {
-  const reveal = () => showWindow(actions.window());
   return [
-    { label: nativeMessage(locale, 'openMain'), click: reveal },
-    { label: nativeMessage(locale, 'settings'), click: () => { reveal(); actions.send(RENDERER_COMMANDS.openSettings); } },
+    { label: nativeMessage(locale, 'openMain'), click: () => revealWindow(actions) },
+    {
+      label: nativeMessage(locale, 'settings'),
+      click: () => revealWindow(actions, () => actions.send(RENDERER_COMMANDS.openSettings)),
+    },
     {
       label: nativeMessage(locale, 'startup'),
       type: 'checkbox',
@@ -105,7 +134,10 @@ export function buildTrayMenuTemplate(
         })();
       },
     },
-    { label: nativeMessage(locale, 'about'), click: () => { reveal(); actions.send(RENDERER_COMMANDS.openSettings, ACCOUNT_SECTION); } },
+    {
+      label: nativeMessage(locale, 'about'),
+      click: () => revealWindow(actions, () => actions.send(RENDERER_COMMANDS.openSettings, ACCOUNT_SECTION)),
+    },
     { type: 'separator' },
     { label: nativeMessage(locale, 'quit'), click: () => actions.quit() },
   ];
@@ -151,7 +183,7 @@ export function installTray(options: TrayControllerOptions): TrayController {
     try {
       tray.setToolTip?.('Selbstlauf');
       // Left click is the "get my window back" gesture on Windows.
-      tray.on('click', () => showWindow(options.actions.window()));
+      tray.on('click', () => revealWindow(options.actions));
       rebuild();
     } catch {
       tray = null;

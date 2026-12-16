@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { chooseCodexPrompt } from '../domain/policy.js';
 import type { AuditEvent, SessionSnapshot, WatchdogConfig } from '../domain/types.js';
@@ -84,6 +84,8 @@ export interface WatchdogHttpServerOptions {
   readonly portAttempts?: number;
   readonly maxJsonBytes?: number;
   readonly staticDirectory?: string;
+  /** Random per-start secret echoed on `/api/health` so desktop startup can verify the owner. */
+  readonly healthToken?: string;
   readonly now?: () => number;
 }
 
@@ -110,6 +112,7 @@ export class WatchdogHttpServer {
   private readonly portAttempts: number;
   private readonly maxJsonBytes: number;
   private readonly staticDirectory?: string;
+  private readonly healthToken?: string;
   private readonly now: () => number;
   private readonly startedAtMs: number;
   private readonly clients = new Map<number, SseClient>();
@@ -149,6 +152,10 @@ export class WatchdogHttpServer {
       throw new RangeError('maxJsonBytes must be a positive integer');
     }
     this.staticDirectory = options.staticDirectory === undefined ? undefined : resolve(options.staticDirectory);
+    if (options.healthToken !== undefined && options.healthToken.length === 0) {
+      throw new TypeError('healthToken must be a non-empty string');
+    }
+    this.healthToken = options.healthToken;
     this.now = options.now ?? Date.now;
     this.startedAtMs = this.now();
   }
@@ -349,6 +356,7 @@ export class WatchdogHttpServer {
         startedAtMs: this.startedAtMs,
         lastPollAtMs: status.lastPollAtMs,
         nowMs: this.now(),
+        ...(this.healthToken === undefined ? {} : { token: this.healthToken }),
         url: base,
       });
     }
@@ -713,21 +721,51 @@ export class WatchdogHttpServer {
   private async serveStatic(requestPath: string, response: ServerResponse): Promise<boolean> {
     const resolved = resolveStaticPath(this.staticDirectory!, requestPath);
     const relativePath = resolved.relativePath;
-    let filePath = resolved.filePath;
+    let canonicalRoot: string;
     try {
-      if ((await stat(filePath)).isDirectory()) filePath = resolve(filePath, 'index.html');
-      const body = await readFile(filePath);
-      response.writeHead(200, { 'content-type': contentType(filePath), 'content-length': body.length });
-      response.end(body);
-      return true;
-    } catch (error) {
-      if (!isMissingFile(error) || extname(relativePath) !== '') return false;
-      const indexPath = resolve(this.staticDirectory!, 'index.html');
-      const body = await readFile(indexPath);
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length });
-      response.end(body);
-      return true;
+      canonicalRoot = await realpath(this.staticDirectory!);
+    } catch {
+      return false;
     }
+    // The lexical check above cannot see symlinks. Resolve the real target, require it to stay
+    // inside the real static root, and only then read that verified target.
+    const verifiedFile = async (candidate: string): Promise<{ readonly filePath: string; readonly body: Buffer } | null> => {
+      let target: string;
+      try {
+        target = await realpath(candidate);
+      } catch (error) {
+        if (isMissingFile(error)) return null;
+        throw error;
+      }
+      if (!isPathWithinRoot(canonicalRoot, target)) throw new HttpError(403, 'invalid static path');
+      if ((await stat(target)).isDirectory()) {
+        target = await realpath(resolve(target, 'index.html'));
+        if (!isPathWithinRoot(canonicalRoot, target)) throw new HttpError(403, 'invalid static path');
+      }
+      const body = await readFile(target);
+      return { filePath: target, body };
+    };
+    let served: { readonly filePath: string; readonly body: Buffer } | null;
+    try {
+      served = await verifiedFile(resolved.filePath);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      if (!isMissingFile(error) || extname(relativePath) !== '') return false;
+      served = null;
+    }
+    if (served === null) {
+      if (extname(relativePath) !== '') return false;
+      try {
+        served = await verifiedFile(resolve(canonicalRoot, 'index.html'));
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        return false;
+      }
+      if (served === null) return false;
+    }
+    response.writeHead(200, { 'content-type': contentType(served.filePath), 'content-length': served.body.length });
+    response.end(served.body);
+    return true;
   }
 }
 
@@ -788,6 +826,20 @@ function resolveStaticPath(
     throw new HttpError(403, 'invalid static path');
   }
   return { relativePath, filePath };
+}
+
+/** True when `targetPath` (after realpath canonicalization) stays below `rootDirectory`. */
+function isPathWithinRoot(rootDirectory: string, targetPath: string): boolean {
+  const relation = relative(rootDirectory, targetPath);
+  if (relation === '') return true;
+  return relation !== '..' &&
+    !relation.startsWith(`..${sep}`) &&
+    !relation.startsWith('../') &&
+    !relation.startsWith('..\\') &&
+    !isAbsolute(relation) &&
+    !relation.startsWith('/') &&
+    !relation.startsWith('\\') &&
+    !/^[A-Za-z]:/u.test(relation);
 }
 
 class HttpError extends Error {

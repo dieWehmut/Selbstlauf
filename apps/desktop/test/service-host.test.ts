@@ -14,6 +14,9 @@ import {
 } from '../src/service-host.js';
 import { waitForHealth, watchdogOrigin } from '../src/service.js';
 
+const TEST_TOKEN = 'a'.repeat(64);
+const OTHER_TOKEN = 'b'.repeat(64);
+
 test('resolves the repository layout when the app is not packaged', () => {
   const appRoot = resolve('apps', 'desktop');
   const distribution = resolveBundledDistribution({ appRoot });
@@ -125,17 +128,21 @@ test('adopts a healthy recorded service instead of starting another', async () =
   await writeFile(serviceEntry, '', 'utf8');
   await writeFile(
     join(stateDirectory, 'watchdog.pid.json'),
-    JSON.stringify({ pid: 987654, port: '48931', entryPath: 'X' }),
+    JSON.stringify({ pid: 987654, port: '48931', entryPath: 'X', token: TEST_TOKEN }),
     'utf8',
   );
 
   let started = 0;
+  const probedTokens: string[] = [];
   try {
     const host = await startBundledService({
       appRoot: root,
       environment: { LOCALAPPDATA: root } as NodeJS.ProcessEnv,
       resourcesPath: root,
-      probeHealth: async () => true,
+      probeHealth: async (_origin, token) => {
+        probedTokens.push(token);
+        return true;
+      },
       loadServiceModule: async () => ({
         startWatchdogProcess: async () => {
           started += 1;
@@ -147,6 +154,7 @@ test('adopts a healthy recorded service instead of starting another', async () =
     assert.equal(host.pid, 987654);
     assert.equal(host.origin, 'http://127.0.0.1:48931');
     assert.equal(started, 0);
+    assert.deepEqual(probedTokens, [TEST_TOKEN], 'the record token is what the health probe must check');
     await host.stop();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -174,6 +182,7 @@ test('adopts a recorded service whose health carries the watchdog identity', asy
         startedAtMs: 1_700_000_000_000,
         lastPollAtMs: null,
         nowMs: 1_700_000_001_000,
+        token: TEST_TOKEN,
         url: origin,
       }));
       return;
@@ -187,7 +196,7 @@ test('adopts a recorded service whose health carries the watchdog identity', asy
   origin = watchdogOrigin(address.port);
   await writeFile(
     join(stateDirectory, 'watchdog.pid.json'),
-    JSON.stringify({ pid: 987654, port: String(address.port), entryPath: 'X' }),
+    JSON.stringify({ pid: 987654, port: String(address.port), entryPath: 'X', token: TEST_TOKEN }),
     'utf8',
   );
 
@@ -197,7 +206,7 @@ test('adopts a recorded service whose health carries the watchdog identity', asy
       appRoot: root,
       environment: { LOCALAPPDATA: root } as NodeJS.ProcessEnv,
       resourcesPath: root,
-      probeHealth: (target) => waitForHealth(target, { timeoutMs: 500, intervalMs: 25 }),
+      probeHealth: (target, token) => waitForHealth(target, { timeoutMs: 500, intervalMs: 25, token }),
       loadServiceModule: async () => ({
         startWatchdogProcess: async () => {
           started += 1;
@@ -238,7 +247,7 @@ test('starts its own service when the recorded port answers a generic 2xx', asyn
   assert.ok(address !== null && typeof address === 'object');
   await writeFile(
     join(stateDirectory, 'watchdog.pid.json'),
-    JSON.stringify({ pid: 555, port: String(address.port), entryPath: 'X' }),
+    JSON.stringify({ pid: 555, port: String(address.port), entryPath: 'X', token: TEST_TOKEN }),
     'utf8',
   );
 
@@ -248,7 +257,7 @@ test('starts its own service when the recorded port answers a generic 2xx', asyn
       appRoot: root,
       environment: { LOCALAPPDATA: root } as NodeJS.ProcessEnv,
       resourcesPath: root,
-      probeHealth: (target) => waitForHealth(target, { timeoutMs: 200, intervalMs: 25 }),
+      probeHealth: (target, token) => waitForHealth(target, { timeoutMs: 200, intervalMs: 25, token }),
       loadServiceModule: async () => ({
         startWatchdogProcess: async () => {
           started += 1;
@@ -267,6 +276,70 @@ test('starts its own service when the recorded port answers a generic 2xx', asyn
   }
 });
 
+test('starts its own service when a recorded listener answers with a mismatched health token', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-token-mismatch-'));
+  const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
+  await mkdir(stateDirectory, { recursive: true });
+  await mkdir(join(root, 'service-dist', 'src'), { recursive: true });
+  await mkdir(join(root, 'web-dist'), { recursive: true });
+  await writeFile(join(root, 'service-dist', 'src', 'index.js'), '', 'utf8');
+
+  let origin = '';
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({
+        ok: true,
+        running: true,
+        watchdogRunning: true,
+        dryRun: false,
+        loopbackOnly: true,
+        startedAtMs: 1_700_000_000_000,
+        lastPollAtMs: null,
+        nowMs: 1_700_000_001_000,
+        token: OTHER_TOKEN,
+        url: origin,
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  origin = watchdogOrigin(address.port);
+  await writeFile(
+    join(stateDirectory, 'watchdog.pid.json'),
+    JSON.stringify({ pid: 777, port: String(address.port), entryPath: 'X', token: TEST_TOKEN }),
+    'utf8',
+  );
+
+  let started = 0;
+  try {
+    const host = await startBundledService({
+      appRoot: root,
+      environment: { LOCALAPPDATA: root } as NodeJS.ProcessEnv,
+      resourcesPath: root,
+      probeHealth: (target, token) => waitForHealth(target, { timeoutMs: 300, intervalMs: 25, token }),
+      loadServiceModule: async () => ({
+        startWatchdogProcess: async () => {
+          started += 1;
+          return { server: { url: () => 'http://127.0.0.1:49008' }, stop: async () => undefined };
+        },
+      }),
+    });
+    assert.equal(host.reused, false, 'a response replaying health JSON with another token is not adopted');
+    assert.equal(host.origin, 'http://127.0.0.1:49008');
+    assert.equal(host.pid, process.pid);
+    assert.equal(started, 1);
+    await host.stop();
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('leaves ownership checks to the watchdog after a failed health probe', async () => {
   const root = await mkdtemp(join(tmpdir(), 'desktop-stale-'));
   const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
@@ -275,7 +348,11 @@ test('leaves ownership checks to the watchdog after a failed health probe', asyn
   await mkdir(join(root, 'web-dist'), { recursive: true });
   await writeFile(join(root, 'service-dist', 'src', 'index.js'), '', 'utf8');
   const recordPath = join(stateDirectory, 'watchdog.pid.json');
-  await writeFile(recordPath, JSON.stringify({ pid: 555, port: '48999', entryPath: 'X' }), 'utf8');
+  await writeFile(
+    recordPath,
+    JSON.stringify({ pid: 555, port: '48999', entryPath: 'X', token: TEST_TOKEN }),
+    'utf8',
+  );
 
   let stopped = 0;
   try {

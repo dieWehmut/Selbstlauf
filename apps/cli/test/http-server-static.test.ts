@@ -9,7 +9,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -213,4 +213,45 @@ test('still serves normal relative paths and deep links over raw requests', asyn
   const deepLink = await rawGet(base, '/settings/appearance');
   assert.equal(deepLink.status, 200);
   assert.match(deepLink.body, /<title>shell<\/title>/u);
+});
+
+test('refuses symlinked files and directories that resolve outside the static root', async (t) => {
+  const { service, base, webRoot, root } = await startStaticServer();
+  t.after(async () => { await service.stop(); });
+
+  const outsideDirectory = join(root, 'outside');
+  await mkdir(outsideDirectory, { recursive: true });
+  await writeFile(join(outsideDirectory, 'index.html'), '<!doctype html><title>outside secret</title>', 'utf8');
+  try {
+    await symlink(join(root, 'secret.txt'), join(webRoot, 'leak.txt'));
+    await symlink(outsideDirectory, join(webRoot, 'leak-dir'), 'dir');
+    await symlink(join(webRoot, 'assets'), join(webRoot, 'inside-link'), 'dir');
+    await symlink(join(webRoot, 'missing-target.txt'), join(webRoot, 'dangling.txt'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'UNKNOWN') {
+      t.skip(`symlinks are unavailable on this platform: ${code}`);
+      return;
+    }
+    throw error;
+  }
+
+  for (const attack of ['/leak.txt', '/leak-dir', '/leak-dir/', '/leak-dir/index.html']) {
+    const response = await rawGet(base, attack);
+    assert.equal(response.status, 403, `${attack} must be refused with 403, got ${response.status}`);
+    assert.doesNotMatch(response.body, /do not serve this|outside secret/u, `${attack} leaked a symlink target outside the static root`);
+  }
+
+  // A symlink that stays inside the canonical root is still a legitimate asset.
+  const inside = await rawGet(base, '/inside-link/app.js');
+  assert.equal(inside.status, 200);
+  assert.match(inside.body, /export const x = 1;/u);
+
+  // A dangling symlink is a missing file: no shell fallback for an extension, shell for a deep link.
+  const danglingAsset = await rawGet(base, '/dangling.txt');
+  assert.equal(danglingAsset.status, 404);
+  const danglingRoute = await rawGet(base, '/dangling-route');
+  assert.equal(danglingRoute.status, 200);
+  assert.doesNotMatch(danglingRoute.body, /outside secret/u);
+  assert.match(danglingRoute.body, /<title>shell<\/title>/u);
 });

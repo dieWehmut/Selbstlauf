@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { claimWatchdogRecord, reserveWatchdogStart } from './lifecycle/watchdog-record.js';
 import { homedir } from 'node:os';
@@ -72,6 +73,9 @@ async function startReservedWatchdog(
 ): Promise<WatchdogProcess> {
   const configStore = new ConfigStore(join(stateDirectory, 'config.json'));
   const auditStore = new AuditStore(join(stateDirectory, 'audit.jsonl'));
+  // Per-start secret shared only through the PID record and `/api/health`; it lets the desktop
+  // shell prove that the listener on the recorded port is this watchdog and not a stale listener.
+  const healthToken = randomBytes(32).toString('hex');
   const claudeLeasePath = join(stateDirectory, 'claude-leases.json');
   const claudeLeaseStore = new ClaudeLeaseStore(claudeLeasePath);
   const claudeHook = new ClaudeHookInstallation({
@@ -120,6 +124,7 @@ async function startReservedWatchdog(
     host: options.host ?? '127.0.0.1',
     port: options.port ?? readPort(process.env.WATCHDOG_PORT),
     staticDirectory: options.staticDirectory ?? process.env.WATCHDOG_STATIC_DIR ?? defaultStaticDirectory(),
+    healthToken,
     codexProfiles,
     environment,
     upgrader,
@@ -195,6 +200,7 @@ async function startReservedWatchdog(
         executablePath: resolve(process.execPath),
         entryPath: resolve(process.argv[1] ?? fileURLToPath(import.meta.url)),
         entry: 'watchdog',
+        token: healthToken,
         ...(remoteControl.gateway === undefined ? {} : { remotePort: new URL(remoteControl.gateway.url()).port }),
       }, null, 2)}\n`,
     );

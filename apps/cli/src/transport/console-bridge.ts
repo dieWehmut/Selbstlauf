@@ -56,16 +56,34 @@ const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
  * `resources/service-dist/src/transport` in the packaged desktop app, because the desktop packager
  * copies apps/cli/dist wholesale to service-dist). The repository candidate keeps an un-copied
  * `tsc` output working: five levels up from `apps/cli/dist/src/transport` is the repository root.
+ *
+ * The repository candidate is only valid in that checkout layout. In a packaged install the same
+ * walk lands in a user-writable sibling of `resources`, so the fallback must never be used there.
  */
 export const CONSOLE_BRIDGE_SCRIPT_CANDIDATES = Object.freeze([
   ['ConsoleBridge.ps1'],
   ['..', '..', '..', '..', '..', 'native', 'windows', 'ConsoleBridge.ps1'],
 ]);
 
+/** Directory tail that identifies a repository checkout's compiled transport module. */
+const CONSOLE_BRIDGE_CHECKOUT_TAIL = Object.freeze(['apps', 'cli', 'dist', 'src', 'transport']);
+
+function isCheckoutModuleDirectory(moduleDirectory: string): boolean {
+  const segments = moduleDirectory.split(/[\\/]+/u).filter((segment) => segment.length > 0);
+  if (segments.length < CONSOLE_BRIDGE_CHECKOUT_TAIL.length) return false;
+  const tail = segments.slice(-CONSOLE_BRIDGE_CHECKOUT_TAIL.length).map((segment) => segment.toLocaleLowerCase());
+  return tail.every((segment, index) => segment === CONSOLE_BRIDGE_CHECKOUT_TAIL[index]);
+}
+
 export function resolveConsoleBridgeScriptPath(moduleUrl: string = import.meta.url): string {
   const moduleDirectory = dirname(fileURLToPath(moduleUrl));
-  const candidates = CONSOLE_BRIDGE_SCRIPT_CANDIDATES.map((segments) => resolve(moduleDirectory, ...segments));
-  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
+  const sibling = resolve(moduleDirectory, ...CONSOLE_BRIDGE_SCRIPT_CANDIDATES[0]!);
+  if (existsSync(sibling)) return sibling;
+  // Fail closed in packaged and any other layout: the sibling path (missing) is returned so the
+  // PowerShell invocation fails instead of executing a script from outside the install tree.
+  if (!isCheckoutModuleDirectory(moduleDirectory)) return sibling;
+  const repositoryScript = resolve(moduleDirectory, ...CONSOLE_BRIDGE_SCRIPT_CANDIDATES[1]!);
+  return existsSync(repositoryScript) ? repositoryScript : sibling;
 }
 
 function defaultBridge(): BridgeProcessOptions {

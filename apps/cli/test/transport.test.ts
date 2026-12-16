@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PassThrough, Writable } from 'node:stream';
 import { promisify } from 'node:util';
@@ -320,6 +321,32 @@ test('ConsoleBridge path resolution covers repository and packaged layouts', asy
       resolveConsoleBridgeScriptPath(packagedModule),
       join(packagedDirectory, '..', '..', '..', '..', '..', 'native', 'windows', 'ConsoleBridge.ps1'),
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('ConsoleBridge refuses the repository fallback outside a checkout layout', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'console-bridge-packaged-'));
+  try {
+    // Packaged install: <root>/install/resources/service-dist/src/transport/console-bridge.js.
+    // Five levels up from the transport directory is <root>, a user-writable sibling of the install.
+    const installRoot = join(root, 'install');
+    const packagedDirectory = join(installRoot, 'resources', 'service-dist', 'src', 'transport');
+    await mkdir(packagedDirectory, { recursive: true });
+    const escapedScript = join(root, 'native', 'windows', 'ConsoleBridge.ps1');
+    await mkdir(dirname(escapedScript), { recursive: true });
+    await writeFile(escapedScript, '# attacker-controlled script\n', 'utf8');
+    const packagedModule = pathToFileURL(join(packagedDirectory, 'console-bridge.js')).href;
+    const resolved = resolveConsoleBridgeScriptPath(packagedModule);
+    assert.equal(resolved, join(packagedDirectory, 'ConsoleBridge.ps1'));
+    assert.equal(existsSync(resolved), false, 'a missing packaged script must fail closed, not execute the sibling tree');
+
+    // The same fallback shape remains valid for a repository checkout.
+    const checkoutDirectory = join(root, 'apps', 'cli', 'dist', 'src', 'transport');
+    await mkdir(checkoutDirectory, { recursive: true });
+    const checkoutModule = pathToFileURL(join(checkoutDirectory, 'console-bridge.js')).href;
+    assert.equal(resolveConsoleBridgeScriptPath(checkoutModule), escapedScript);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -80,7 +80,7 @@ export async function resolveDesktopTarget(
     return { kind: 'placeholder', url: placeholderUrl(), pid: null };
   }
   const origin = watchdogOrigin(record.port);
-  if (!(await waitForHealth(origin, options))) {
+  if (!(await waitForHealth(origin, { ...options, token: record.token }))) {
     return { kind: 'placeholder', url: placeholderUrl(), pid: null };
   }
   return { kind: 'service', url: origin, pid: record.pid };
@@ -301,10 +301,10 @@ export interface MainWindowManager {
   current(): ManagedWindow | null;
   /** Track a window created by `hostAndLaunch`. */
   adopt(window: ManagedWindow): ManagedWindow;
-  /** Return the live main window, recreating and reloading it when gone. */
-  ensure(): ManagedWindow;
+  /** Return the live main window, recreating and loading it when gone. */
+  ensure(): Promise<ManagedWindow>;
   /** Bring the main window to the foreground, recreating it when needed. */
-  reveal(): void;
+  reveal(): Promise<void>;
 }
 
 /**
@@ -317,37 +317,57 @@ export interface MainWindowManager {
  */
 export function createMainWindowManager(options: MainWindowManagerOptions): MainWindowManager {
   let window: ManagedWindow | null = null;
+  let pending: { readonly window: ManagedWindow; readonly ready: Promise<ManagedWindow> } | null = null;
   const wire = (opened: ManagedWindow): ManagedWindow => {
     window = opened;
     opened.on('close', (event) => options.onClose(event));
     opened.on('closed', () => {
       if (window === opened) window = null;
+      if (pending?.window === opened) pending = null;
     });
     return opened;
   };
-  const ensure = (): ManagedWindow => {
+  const ensure = async (): Promise<ManagedWindow> => {
     const current = window;
-    if (current !== null && current.isDestroyed() !== true) return current;
+    if (current !== null && current.isDestroyed() !== true) {
+      // A recreation already in flight must settle before callers send renderer commands.
+      if (pending !== null && pending.window === current) return pending.ready;
+      return current;
+    }
     const origin = options.serviceOrigin();
     if (origin === null) throw new Error('the main window cannot reopen before the service origin is known');
     const opened = wire(options.createWindow(origin));
-    void (async () => {
+    const ready = (async (): Promise<ManagedWindow> => {
       try {
         await opened.loadURL(origin);
         await verifyPreloadBridge(opened);
+        if (pending?.window === opened) pending = null;
+        return opened;
       } catch (error) {
         process.stderr.write(`main window reload failed: ${error instanceof Error ? error.message : String(error)}\n`);
         if (window === opened) window = null;
+        if (pending?.window === opened) pending = null;
         if (opened.isDestroyed() !== true) opened.destroy?.();
+        throw error;
       }
     })();
-    return opened;
+    pending = { window: opened, ready };
+    // Callers that fire-and-forget still get the failure reported, without an unhandled rejection.
+    void ready.catch(() => undefined);
+    return ready;
+  };
+  const reveal = async (): Promise<void> => {
+    try {
+      showWindow(await ensure());
+    } catch (error) {
+      process.stderr.write(`main window reveal failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
   };
   return {
     current: () => window,
     adopt: wire,
     ensure,
-    reveal: () => showWindow(ensure()),
+    reveal,
   };
 }
 
@@ -985,7 +1005,7 @@ export async function main(): Promise<void> {
   });
   const startupClient = { origin };
 
-  const revealWindow = () => mainWindow.reveal();
+  const revealWindow = (): void => { void mainWindow.reveal(); };
 
   rebuildApplicationMenu();
 

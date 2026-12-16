@@ -35,7 +35,7 @@ async function capture(request: IncomingMessage, response: ServerResponse, recei
   const path = request.url ?? '/';
   received.push({ method: request.method ?? 'GET', path, origin: request.headers.origin, body });
   const payload = path === '/api/health'
-    ? { ok: true, running: true }
+    ? { ok: true, running: true, token: 'local-adoption-secret' }
     : { ok: true, method: request.method, path, body };
   const encoded = JSON.stringify(payload);
   response.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(encoded) });
@@ -118,6 +118,7 @@ test('pairs one device, persists only its token hash, and restores it after rest
   assert.equal(info.response.status, 200);
   assert.equal(info.json.name, 'Workstation');
   assert.equal(info.json.service.running, true);
+  assert.equal('token' in info.json.service, false, 'the local adoption token must not be exposed to paired devices');
 
   await gateway.stop();
   const restored = new RemoteGateway({ localBaseUrl: local.url, statePath, port: 0, generatePairingCode: () => '222222' });
@@ -152,6 +153,7 @@ test('requires authentication, exposes only the mobile allowlist, and blocks cus
   const health = await call(gateway.url(), '/health', { token });
   assert.equal(health.response.status, 200);
   assert.equal(health.json.running, true);
+  assert.equal('token' in health.json, false, 'the remote health endpoint strips the local adoption token');
 
   for (const body of [
     { tool: 'custom', command: 'anything' },

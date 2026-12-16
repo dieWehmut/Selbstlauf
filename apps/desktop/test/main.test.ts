@@ -29,6 +29,9 @@ import { SHELL_CHANNELS } from '../src/shell-actions.js';
 import { createLifecycle } from '../src/lifecycle.js';
 import { installTray } from '../src/tray.js';
 
+const TEST_TOKEN = 'a'.repeat(64);
+const OTHER_TOKEN = 'b'.repeat(64);
+
 interface StubWindow {
   readonly loaded: string[];
   readonly navigations: Array<{ url: string; prevented: number }>;
@@ -177,6 +180,7 @@ test('opens a hardened window pointed at a healthy watchdog service', async () =
         startedAtMs: 1_700_000_000_000,
         lastPollAtMs: null,
         nowMs: 1_700_000_001_000,
+        token: TEST_TOKEN,
         url: origin,
       }));
       return;
@@ -193,6 +197,7 @@ test('opens a hardened window pointed at a healthy watchdog service', async () =
     pid: 4321,
     port: String(address.port),
     entryPath: 'X',
+    token: TEST_TOKEN,
   }), 'utf8');
 
   const stub = buildShell();
@@ -1062,7 +1067,7 @@ test('a fatal startup falls back to app.quit and finally process termination', a
   assert.deepEqual(log, ['quit', 'terminate:1'], 'a failing cleanup still exits');
 });
 
-function mainWindowStub(options: { loadError?: Error } = {}) {
+function mainWindowStub(options: { loadError?: Error; holdLoad?: boolean } = {}) {
   const closeListeners: Array<(event: { preventDefault(): void }) => void> = [];
   const closedListeners: Array<() => void> = [];
   const state = {
@@ -1073,11 +1078,15 @@ function mainWindowStub(options: { loadError?: Error } = {}) {
     destroyed: false,
     loads: [] as string[],
   };
+  let releaseLoad: (() => void) | null = null;
   const window = {
     webContents: {},
     loadURL: async (url: string) => {
       state.loads.push(url);
       if (options.loadError !== undefined) throw options.loadError;
+      if (options.holdLoad === true) {
+        await new Promise<void>((resolveLoad) => { releaseLoad = resolveLoad; });
+      }
     },
     on: (event: string, listener: (...args: never[]) => void) => {
       if (event === 'close') {
@@ -1107,6 +1116,11 @@ function mainWindowStub(options: { loadError?: Error } = {}) {
   return {
     window: window as unknown as ManagedWindow,
     state,
+    resolveLoad: () => {
+      const release = releaseLoad;
+      releaseLoad = null;
+      release?.();
+    },
     emitClose: (event: { preventDefault(): void }) => {
       for (const listener of closeListeners) listener(event);
     },
@@ -1143,26 +1157,25 @@ test('clears a closed main window and recreates it when revealed again', async (
   initial.emitClosed();
   assert.equal(manager.current(), null, 'a closed window is dropped immediately');
 
-  manager.reveal();
+  await manager.reveal();
   assert.equal(created.length, 1);
   assert.equal(manager.current(), created[0]!.window);
   assert.deepEqual(created[0]!.state.loads, [origin]);
   assert.equal(created[0]!.state.shown, 1);
   assert.equal(created[0]!.state.focused, 1);
 
-  manager.reveal();
+  await manager.reveal();
   assert.equal(created.length, 1, 'a live window is reused rather than recreated');
   assert.equal(created[0]!.state.shown, 2);
 
   // A reference destroyed before its closed event is replaced, never shown.
   created[0]!.state.destroyed = true;
-  manager.reveal();
+  await manager.reveal();
   assert.equal(created.length, 2);
   assert.equal(created[1]!.state.shown, 1);
-  await new Promise((resolve) => setImmediate(resolve));
 });
 
-test('the tray open action recreates the main window after it was closed', () => {
+test('the tray open action recreates the main window after it was closed', async () => {
   const origin = 'http://127.0.0.1:48920';
   const created: Array<ReturnType<typeof mainWindowStub>> = [];
   const manager = createMainWindowManager({
@@ -1195,17 +1208,84 @@ test('the tray open action recreates the main window after it was closed', () =>
       quit: () => undefined,
     },
   });
-  const open = () => menus.at(-1)?.find((item) => item.label === '打开主界面')?.click?.();
+  const click = async (label: string): Promise<void> => {
+    const handler = menus.at(-1)?.find((item) => item.label === label)?.click as unknown as (() => unknown) | undefined;
+    await handler?.();
+  };
 
-  open();
+  await click('打开主界面');
   assert.equal(initial.state.shown, 1);
   assert.equal(created.length, 0);
 
   initial.emitClosed();
-  open();
+  await click('打开主界面');
   assert.equal(created.length, 1);
   assert.deepEqual(created[0]!.state.loads, [origin]);
   assert.equal(created[0]!.state.shown, 1);
+  controller.destroy();
+});
+
+test('tray 设置/关于 wait for a recreated window to load before sending their commands', async () => {
+  const origin = 'http://127.0.0.1:48920';
+  const created: Array<ReturnType<typeof mainWindowStub>> = [];
+  const manager = createMainWindowManager({
+    serviceOrigin: () => origin,
+    createWindow: () => {
+      const stub = mainWindowStub({ holdLoad: true });
+      created.push(stub);
+      return stub.window;
+    },
+    onClose: () => undefined,
+  });
+  const initial = mainWindowStub();
+  manager.adopt(initial.window);
+  const menus: MenuItemTemplate[][] = [];
+  const sent: Array<{ command: string; section?: string }> = [];
+  const controller = installTray({
+    locale: 'zh-CN',
+    dependencies: {
+      createIcon: () => null,
+      createTray: () => ({
+        setContextMenu: (menu: unknown) => menus.push(menu as MenuItemTemplate[]),
+        on: () => undefined,
+      }),
+      buildMenu: (template) => [...template],
+    },
+    actions: {
+      window: () => manager.ensure(),
+      send: (command, section) => sent.push(section === undefined ? { command } : { command, section }),
+      readStartup: async () => false,
+      toggleStartup: async () => false,
+      quit: () => undefined,
+    },
+  });
+  const click = (label: string): Promise<void> => {
+    const handler = menus.at(-1)?.find((item) => item.label === label)?.click as unknown as (() => unknown) | undefined;
+    return Promise.resolve(handler?.()).then(() => undefined);
+  };
+
+  await click('设置');
+  assert.deepEqual(sent, [{ command: RENDERER_COMMANDS.openSettings }]);
+
+  initial.emitClosed();
+  const settingsClick = click('设置');
+  assert.equal(created.length, 1);
+  assert.equal(sent.length, 1, '设置 must not be sent while the recreated window is still loading');
+  assert.equal(created[0]!.state.shown, 0, 'the recreated window is not revealed before it has loaded');
+  created[0]!.resolveLoad();
+  await settingsClick;
+  assert.deepEqual(sent.at(-1), { command: RENDERER_COMMANDS.openSettings });
+  assert.equal(created[0]!.state.shown, 1);
+  assert.equal(created[0]!.state.focused, 1);
+
+  created[0]!.emitClosed();
+  const aboutClick = click('关于 Selbstlauf');
+  assert.equal(created.length, 2);
+  assert.equal(sent.length, 2, '关于 must not be sent while the recreated window is still loading');
+  created[1]!.resolveLoad();
+  await aboutClick;
+  assert.deepEqual(sent.at(-1), { command: RENDERER_COMMANDS.openSettings, section: 'account' });
+  assert.equal(created[1]!.state.shown, 1);
   controller.destroy();
 });
 
@@ -1229,6 +1309,7 @@ test('refuses a stale recorded service whose port answers a generic 2xx', async 
     pid: 4321,
     port: String(address.port),
     entryPath: 'X',
+    token: TEST_TOKEN,
   }), 'utf8');
   try {
     const target = await resolveDesktopTarget(
@@ -1236,6 +1317,55 @@ test('refuses a stale recorded service whose port answers a generic 2xx', async 
       { timeoutMs: 200, intervalMs: 25 },
     );
     assert.equal(target.kind, 'placeholder', 'an unrelated 2xx must not become the preload target');
+    assert.equal(target.pid, null);
+    assert.equal(target.url, placeholderUrl());
+  } finally {
+    await new Promise<void>((resolve_) => server.close(() => resolve_()));
+    await rm(localAppData, { recursive: true, force: true });
+  }
+});
+
+test('refuses a recorded service whose health JSON replays the identity with another token', async () => {
+  const localAppData = await mkdtemp(join(tmpdir(), 'desktop-token-impostor-'));
+  const stateDirectory = join(localAppData, 'ai-cli-bypass', 'continuation');
+  let origin = '';
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({
+        ok: true,
+        running: true,
+        watchdogRunning: true,
+        dryRun: false,
+        loopbackOnly: true,
+        startedAtMs: 1_700_000_000_000,
+        lastPollAtMs: null,
+        nowMs: 1_700_000_001_000,
+        token: OTHER_TOKEN,
+        url: origin,
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve_) => server.listen(0, '127.0.0.1', resolve_));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  origin = `http://127.0.0.1:${address.port}`;
+  await mkdir(stateDirectory, { recursive: true });
+  await writeFile(join(stateDirectory, 'watchdog.pid.json'), JSON.stringify({
+    pid: 4321,
+    port: String(address.port),
+    entryPath: 'X',
+    token: TEST_TOKEN,
+  }), 'utf8');
+  try {
+    const target = await resolveDesktopTarget(
+      { LOCALAPPDATA: localAppData } as NodeJS.ProcessEnv,
+      { timeoutMs: 250, intervalMs: 25 },
+    );
+    assert.equal(target.kind, 'placeholder', 'a token mismatch must not be handed the preload bridge');
     assert.equal(target.pid, null);
     assert.equal(target.url, placeholderUrl());
   } finally {

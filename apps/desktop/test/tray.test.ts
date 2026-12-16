@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   TRAY_MENU_LABELS,
+  buildTrayMenuTemplate,
   installTray,
   showWindow,
   type TrayActionOptions,
@@ -284,6 +285,61 @@ test('destroying the tray is idempotent', () => {
   spy.controller.destroy();
   assert.equal(spy.destroyed.count, 1);
   assert.equal(spy.controller.tray, null);
+});
+
+test('设置 and 关于 wait for a recreated window before sending their commands', async () => {
+  const window = windowSpy();
+  const sent: Array<{ command: string; section?: string }> = [];
+  const pendingWindows: Array<(value: TrayWindow | null) => void> = [];
+  const actions: TrayActionOptions = {
+    window: () => new Promise<TrayWindow | null>((resolve) => { pendingWindows.push(resolve); }),
+    send: (command, section) => {
+      sent.push(section === undefined ? { command } : { command, section });
+    },
+    readStartup: async () => false,
+    toggleStartup: async () => false,
+    quit: () => undefined,
+  };
+  const template = buildTrayMenuTemplate(actions, { installed: false });
+  const click = (label: string) => template.find((entry) => entry.label === label)?.click as unknown as () => Promise<void>;
+
+  const settings = click('设置')();
+  assert.equal(sent.length, 0, 'the settings command must wait for the window to finish loading');
+  assert.equal(window.shown, 0, 'a not-yet-loaded window is not shown as ready');
+  assert.equal(pendingWindows.length, 1);
+  pendingWindows[0]!(window);
+  await settings;
+  assert.deepEqual(sent, [{ command: RENDERER_COMMANDS.openSettings }]);
+  assert.equal(window.shown, 1);
+  assert.equal(window.focused, 1);
+
+  const about = click('关于 Selbstlauf')();
+  assert.equal(sent.length, 1, 'the about command is queued until its recreated window is ready');
+  assert.equal(pendingWindows.length, 2);
+  pendingWindows[1]!(window);
+  await about;
+  assert.deepEqual(sent.at(-1), { command: RENDERER_COMMANDS.openSettings, section: ACCOUNT_SECTION });
+  assert.equal(window.shown, 2);
+  assert.equal(window.focused, 2);
+});
+
+test('a failed window recreation sends no tray command and reports no unhandled rejection', async () => {
+  const sent: Array<{ command: string; section?: string }> = [];
+  const actions: TrayActionOptions = {
+    window: () => Promise.reject(new Error('main window reload failed')),
+    send: (command, section) => {
+      sent.push(section === undefined ? { command } : { command, section });
+    },
+    readStartup: async () => false,
+    toggleStartup: async () => false,
+    quit: () => undefined,
+  };
+  const template = buildTrayMenuTemplate(actions, { installed: false });
+  const click = (label: string) => template.find((entry) => entry.label === label)?.click as unknown as () => Promise<void>;
+  await click('打开主界面')();
+  await click('设置')();
+  await click('关于 Selbstlauf')();
+  assert.deepEqual(sent, []);
 });
 
 test('showWindow does nothing without a window', () => {

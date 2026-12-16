@@ -6,6 +6,8 @@ export interface WatchdogRecord {
   readonly pid: number;
   readonly port: string;
   readonly entryPath: string;
+  /** Random per-start secret written by the watchdog and echoed on `/api/health`. */
+  readonly token: string;
 }
 
 export function resolveStateDirectory(environment: NodeJS.ProcessEnv = process.env): string {
@@ -34,11 +36,17 @@ export async function readWatchdogRecord(stateDirectory: string): Promise<Watchd
   const record = value as Record<string, unknown>;
   const pid = Number(record.pid);
   const port = String(record.port ?? '');
+  const token = record.token;
   if (!Number.isInteger(pid) || pid <= 0 || !/^\d{2,5}$/u.test(port)) return null;
+  // A record without a usable token cannot prove who owns the recorded port, so it is ignored.
+  if (typeof token !== 'string' || token.length === 0 || token.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(token)) {
+    return null;
+  }
   return {
     pid,
     port,
     entryPath: typeof record.entryPath === 'string' ? record.entryPath : '',
+    token,
   };
 }
 
@@ -53,9 +61,10 @@ export function watchdogOrigin(port: string | number): string {
  * 2xx on the recorded port as the bundled service: the window it opens carries
  * the preload bridge, so a wrong origin would be handed desktop capabilities.
  * These are the fields the bundled service always reports, including the exact
- * loopback origin it serves. A stale record pointing at another server fails
- * this check and the caller starts its own service (or refuses to open a
- * window) instead.
+ * loopback origin it serves and the random per-start token written into the
+ * watchdog's PID record. A stale record pointing at another server (even one
+ * replaying the rest of the health JSON) fails this check and the caller starts
+ * its own service (or refuses to open a window) instead.
  */
 export interface WatchdogHealth {
   readonly ok: true;
@@ -66,10 +75,12 @@ export interface WatchdogHealth {
   readonly startedAtMs: number;
   readonly lastPollAtMs: number | null;
   readonly nowMs: number;
+  readonly token: string;
   readonly url: string;
 }
 
-export function isWatchdogHealth(value: unknown, origin: string): value is WatchdogHealth {
+export function isWatchdogHealth(value: unknown, origin: string, token: string): value is WatchdogHealth {
+  if (typeof token !== 'string' || token.length === 0) return false;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const health = value as Record<string, unknown>;
   if (health.ok !== true || health.loopbackOnly !== true) return false;
@@ -80,6 +91,7 @@ export function isWatchdogHealth(value: unknown, origin: string): value is Watch
   if (typeof health.nowMs !== 'number' || !Number.isFinite(health.nowMs) || health.nowMs <= 0) return false;
   if (health.lastPollAtMs !== null
     && (typeof health.lastPollAtMs !== 'number' || !Number.isFinite(health.lastPollAtMs))) return false;
+  if (typeof health.token !== 'string' || health.token !== token) return false;
   return health.url === origin;
 }
 
@@ -89,30 +101,91 @@ function hasJsonContentType(response: { readonly headers: { get(name: string): s
   return (contentType.split(';', 1)[0] ?? '').trim().toLowerCase() === 'application/json';
 }
 
-async function probeWatchdogHealth(origin: string, fetchImpl: typeof fetch): Promise<boolean> {
+/** Upper bound for one health probe, also clipped to the caller's remaining deadline. */
+const MAX_HEALTH_PROBE_MS = 2_000;
+/** The real health payload is a few hundred bytes; anything larger is not trusted or buffered. */
+const MAX_HEALTH_RESPONSE_BYTES = 64 * 1_024;
+
+async function readBoundedBody(response: Response, maxBytes: number): Promise<string | null> {
+  if (response.body === null) return null;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    const response = await fetchImpl(`${origin}/api/health`);
-    if (!response.ok || !hasJsonContentType(response)) return false;
-    const payload = (await response.json()) as unknown;
-    return isWatchdogHealth(payload, origin);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The stream is already closed or errored; nothing left to unlock.
+    }
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))).toString('utf8');
+}
+
+async function probeWatchdogHealth(
+  origin: string,
+  token: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (token.length === 0) return false;
+  try {
+    // A stale port held by a hanging listener must not outlive the caller's deadline:
+    // abort the request (and its body read) when the per-probe budget expires.
+    const response = await fetchImpl(`${origin}/api/health`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok || !hasJsonContentType(response)) {
+      await response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const text = await readBoundedBody(response, MAX_HEALTH_RESPONSE_BYTES);
+    if (text === null) return false;
+    const payload = JSON.parse(text) as unknown;
+    return isWatchdogHealth(payload, origin, token);
   } catch {
     return false;
   }
 }
 
+export interface WaitForHealthOptions {
+  readonly timeoutMs?: number;
+  readonly intervalMs?: number;
+  readonly fetchImpl?: typeof fetch;
+  /** Token from the watchdog PID record; a response without this exact token is not the watchdog. */
+  readonly token: string;
+}
+
 export async function waitForHealth(
   origin: string,
-  options: { readonly timeoutMs?: number; readonly intervalMs?: number; readonly fetchImpl?: typeof fetch } = {},
+  options: WaitForHealthOptions,
 ): Promise<boolean> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const intervalMs = options.intervalMs ?? 250;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const token = options.token;
+  if (token.length === 0) return false;
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await probeWatchdogHealth(origin, fetchImpl)) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  for (;;) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return false;
+    const probeTimeoutMs = Math.max(1, Math.min(MAX_HEALTH_PROBE_MS, remainingMs));
+    if (await probeWatchdogHealth(origin, token, fetchImpl, probeTimeoutMs)) return true;
+    const remainingAfterProbe = deadline - Date.now();
+    if (remainingAfterProbe <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remainingAfterProbe)));
   }
-  return false;
 }
 
 function isMissingFile(error: unknown): boolean {

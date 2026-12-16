@@ -209,7 +209,9 @@ export class RemoteGateway {
     if (path === '/info' && method === 'GET') {
       const health = await this.forward('/api/health', 'GET', Buffer.alloc(0));
       let service: unknown = null;
-      try { service = health.body.length === 0 ? null : JSON.parse(health.body.toString('utf8')); } catch { /* local service is trusted but may be restarting */ }
+      try {
+        service = health.body.length === 0 ? null : JSON.parse(stripHealthToken(health.body).toString('utf8')) as unknown;
+      } catch { /* local service is trusted but may be restarting */ }
       return this.json(response, 200, {
         name: this.name,
         device_id: device.id,
@@ -228,12 +230,13 @@ export class RemoteGateway {
     const target = allowedTarget(method, path, url.search);
     if (target === null) throw new RemoteHttpError(404, 'not found');
     const upstream = await this.forward(target, method, body);
+    const payload = target === '/api/health' ? stripHealthToken(upstream.body) : upstream.body;
     response.writeHead(upstream.status, {
       'content-type': upstream.contentType,
-      'content-length': upstream.body.length,
+      'content-length': payload.length,
       'cache-control': 'no-store',
     });
-    response.end(upstream.body);
+    response.end(payload);
   }
 
   private async pair(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -375,6 +378,20 @@ export class RemoteGateway {
     response.setHeader('x-frame-options', 'DENY');
     response.setHeader('referrer-policy', 'no-referrer');
   }
+}
+
+/** The desktop adoption token is local-only; paired devices may see liveness, never the secret. */
+function stripHealthToken(body: Buffer): Buffer {
+  try {
+    const parsed = JSON.parse(body.toString('utf8')) as unknown;
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && 'token' in parsed) {
+      const { token: _token, ...rest } = parsed as Record<string, unknown>;
+      return Buffer.from(JSON.stringify(rest));
+    }
+  } catch {
+    // Not JSON (for example a proxy error page): forward it unchanged.
+  }
+  return body;
 }
 
 function allowedTarget(method: string, path: string, search: string): string | null {
