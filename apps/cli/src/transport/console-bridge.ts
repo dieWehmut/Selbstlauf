@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -48,14 +49,31 @@ interface ValidatedBridgeSuccess {
 const DEFAULT_TIMEOUT_MS = 8_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
 
+/**
+ * Candidate locations for the classic-console bridge script, relative to this module's directory.
+ *
+ * The CLI build copies the script beside the compiled module (`dist/src/transport` in a checkout,
+ * `resources/service-dist/src/transport` in the packaged desktop app, because the desktop packager
+ * copies apps/cli/dist wholesale to service-dist). The repository candidate keeps an un-copied
+ * `tsc` output working: five levels up from `apps/cli/dist/src/transport` is the repository root.
+ */
+export const CONSOLE_BRIDGE_SCRIPT_CANDIDATES = Object.freeze([
+  ['ConsoleBridge.ps1'],
+  ['..', '..', '..', '..', '..', 'native', 'windows', 'ConsoleBridge.ps1'],
+]);
+
+export function resolveConsoleBridgeScriptPath(moduleUrl: string = import.meta.url): string {
+  const moduleDirectory = dirname(fileURLToPath(moduleUrl));
+  const candidates = CONSOLE_BRIDGE_SCRIPT_CANDIDATES.map((segments) => resolve(moduleDirectory, ...segments));
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
+}
+
 function defaultBridge(): BridgeProcessOptions {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   const powershell = process.platform === 'win32'
     ? join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe';
-  const scriptPath = fileURLToPath(
-    new URL('../../../../../native/windows/ConsoleBridge.ps1', import.meta.url),
-  );
+  const scriptPath = resolveConsoleBridgeScriptPath();
   return {
     command: powershell,
     args: [

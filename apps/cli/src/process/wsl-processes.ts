@@ -37,6 +37,9 @@ export interface WslDiscoveryOptions {
 }
 
 export const DEFAULT_WSL_PROBE_TIMEOUT_MS = 5_000;
+/** Upper bound for captured probe stdout. An oversized table fails the scan rather than being truncated. */
+export const MAX_WSL_PROBE_OUTPUT_BYTES = 2 * 1024 * 1024;
+const MAX_WSL_PROBE_STDERR_BYTES = 64 * 1024;
 const WSL_PROBE_CLEANUP_TIMEOUT_MS = 5_000;
 const pendingProbeKills = new WeakMap<ChildProcess, Promise<void>>();
 const completedProbeKills = new WeakSet<ChildProcess>();
@@ -143,12 +146,29 @@ function defaultRunWsl(wslPath: string) {
         ...(process.platform === 'win32' ? { cwd: tmpdir() } : {}),
       });
       registerWslProbeProcess(child, createdAfterMs, Date.now());
-      let stdout = '';
-      let stderr = '';
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
       let settled = false;
       let stopping = false;
-      const onStdout = (chunk: Buffer) => { stdout += String(chunk); };
-      const onStderr = (chunk: Buffer) => { stderr += String(chunk); };
+      const onStdout = (chunk: Buffer) => {
+        if (settled || stopping) return;
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > MAX_WSL_PROBE_OUTPUT_BYTES) {
+          // A truncated process table would drop live sessions and make them look exited, so fail closed.
+          stop(new Error(`WSL probe output exceeded ${MAX_WSL_PROBE_OUTPUT_BYTES} bytes`));
+          return;
+        }
+        stdoutChunks.push(chunk);
+      };
+      const onStderr = (chunk: Buffer) => {
+        if (settled || stopping || stderrBytes >= MAX_WSL_PROBE_STDERR_BYTES) return;
+        const remaining = MAX_WSL_PROBE_STDERR_BYTES - stderrBytes;
+        const retained = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        stderrChunks.push(retained);
+        stderrBytes += retained.length;
+      };
       const finish = (error: unknown, output = '') => {
         if (settled) return;
         settled = true;
@@ -185,11 +205,12 @@ function defaultRunWsl(wslPath: string) {
         child.stdin.off('error', onError);
         if (stopping) return;
         if (code === 0) {
-          finish(undefined, stdout);
+          finish(undefined, Buffer.concat(stdoutChunks).toString('utf8'));
           return;
         }
         // A distribution that is not running, or is not installed, is an ordinary state rather than a bug,
         // so the message is carried out rather than swallowed.
+        const stderr = Buffer.concat(stderrChunks).toString('utf8');
         finish(new Error(stderr.trim().length > 0 ? stderr.trim() : `wsl exited with code ${code}`));
       });
       signal?.addEventListener('abort', onAbort, { once: true });

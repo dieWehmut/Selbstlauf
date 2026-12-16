@@ -10,6 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,6 +26,7 @@ async function startStaticServer() {
   await mkdir(join(webRoot, 'deep'), { recursive: true });
   await writeFile(join(webRoot, 'index.html'), '<!doctype html><title>shell</title>', 'utf8');
   await writeFile(join(webRoot, 'assets', 'app.js'), 'export const x = 1;', 'utf8');
+  await writeFile(join(webRoot, 'assets', 'hello world.txt'), 'static text', 'utf8');
   await writeFile(join(webRoot, 'deep', 'index.html'), '<!doctype html><title>deep</title>', 'utf8');
   // A file outside the served directory: the traversal tests must never reach it.
   await writeFile(join(root, 'secret.txt'), 'do not serve this', 'utf8');
@@ -38,6 +40,28 @@ async function startStaticServer() {
   });
   await service.start();
   return { service, base: service.url(), webRoot, root };
+}
+
+/** Send the request target verbatim; fetch/URL would normalise dot segments before the server sees them. */
+function rawGet(base: string, rawPath: string): Promise<{ status: number; body: string }> {
+  const url = new URL(base);
+  return new Promise((resolvePromise, rejectPromise) => {
+    const request = httpRequest({
+      hostname: url.hostname,
+      port: Number(url.port),
+      path: rawPath,
+      method: 'GET',
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => { chunks.push(chunk); });
+      response.on('end', () => resolvePromise({
+        status: response.statusCode ?? 0,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    request.on('error', rejectPromise);
+    request.end();
+  });
 }
 
 test('serves the shell at the root and a real asset with its content type', async (t) => {
@@ -128,4 +152,65 @@ test('leaves the API routes alone when a static directory is configured', async 
   assert.equal(health.status, 200);
   const payload = (await health.json()) as { ok?: boolean };
   assert.equal(typeof payload.ok, 'boolean');
+});
+
+test('refuses encoded Windows absolute, UNC, traversal, and control-character paths', async (t) => {
+  const { service, base } = await startStaticServer();
+  t.after(async () => { await service.stop(); });
+
+  // On Windows path.resolve(root, '\\\\server\\share\\...') produces a UNC path and
+  // path.relative() returns that absolute path instead of a '..'-prefixed relative one,
+  // which used to pass the escape check. Cover both separator spellings and case variants.
+  const attacks = [
+    '/%5C%5Cserver%5Cshare%5Csecret.txt',
+    '/%5c%5cserver%5cshare%5csecret.txt',
+    '/%5C%5C%3F%5CC:%5CWindows%5Cwin.ini',
+    '/%5C%5C.%5CPhysicalDrive0',
+    '/..%5csecret.txt',
+    '/..%5Csecret.txt',
+    '/%2e%2e%5csecret.txt',
+    '/%2E%2E%5C%2E%2E%5Csecret.txt',
+    '/assets%5c..%5c..%5csecret.txt',
+    '/..%2fsecret.txt',
+    '/assets%2f..%2f..%2fsecret.txt',
+    '/%2fetc%2fpasswd',
+    '/C:%5CWindows%5Cwin.ini',
+    '/c:%2fWindows%2fwin.ini',
+    '/C:secret.txt',
+    '/%00',
+    '/assets%00/app.js',
+    '/assets%0aapp.js',
+    '/assets%7fapp.js',
+  ];
+
+  for (const attack of attacks) {
+    const response = await rawGet(base, attack);
+    assert.equal(response.status, 403, `${attack} must be refused with 403, got ${response.status}`);
+    assert.doesNotMatch(response.body, /do not serve this/u, `${attack} leaked a file outside the static directory`);
+  }
+});
+
+test('still serves normal relative paths and deep links over raw requests', async (t) => {
+  const { service, base } = await startStaticServer();
+  t.after(async () => { await service.stop(); });
+
+  const root = await rawGet(base, '/');
+  assert.equal(root.status, 200);
+  assert.match(root.body, /<title>shell<\/title>/u);
+
+  const asset = await rawGet(base, '/assets/app.js');
+  assert.equal(asset.status, 200);
+  assert.match(asset.body, /export const x = 1;/u);
+
+  const encodedAsset = await rawGet(base, '/%61ssets/app.js');
+  assert.equal(encodedAsset.status, 200);
+  assert.match(encodedAsset.body, /export const x = 1;/u);
+
+  const spaced = await rawGet(base, '/assets/hello%20world.txt');
+  assert.equal(spaced.status, 200);
+  assert.equal(spaced.body, 'static text');
+
+  const deepLink = await rawGet(base, '/settings/appearance');
+  assert.equal(deepLink.status, 200);
+  assert.match(deepLink.body, /<title>shell<\/title>/u);
 });

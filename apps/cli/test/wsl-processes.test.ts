@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import {
   DEFAULT_WSL_PROBE_TIMEOUT_MS,
+  MAX_WSL_PROBE_OUTPUT_BYTES,
   killWslProbeProcess,
   listWslDistributions,
   listWslProcesses,
@@ -346,6 +347,52 @@ for (const discovery of ['WSL processes', 'WSL launchers', 'WSL distributions'] 
     }
   });
 }
+
+test('an oversized default WSL process probe is terminated and reported as an error', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'selbstlauf-wsl-output-limit-'));
+  const executable = path.join(directory, 'noisy-probe.cjs');
+  const pidFile = path.join(directory, 'pid');
+  let pid: number | undefined;
+  try {
+    const chunkSize = 64 * 1024;
+    const chunksOverLimit = Math.ceil(MAX_WSL_PROBE_OUTPUT_BYTES / chunkSize) + 1;
+    await writeFile(executable, [
+      '#!/usr/bin/env node',
+      `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      'process.stdin.resume();',
+      `const chunk = Buffer.alloc(${chunkSize}, 0x61);`,
+      `for (let i = 0; i < ${chunksOverLimit}; i += 1) process.stdout.write(chunk);`,
+      'setInterval(() => process.stdout.write(chunk), 10);',
+    ].join('\n'), { mode: 0o755 });
+    const startedAt = Date.now();
+    const result = await listWslProcesses({
+      distribution: 'Ubuntu-22.04',
+      wslPath: executable,
+      timeoutMs: 10_000,
+    });
+    assert.deepEqual(result.records, [], 'an oversized table must not yield truncated records');
+    assert.match(
+      result.error ?? '',
+      new RegExp(`Ubuntu-22\\.04: WSL probe output exceeded ${MAX_WSL_PROBE_OUTPUT_BYTES} bytes`, 'u'),
+    );
+    assert.ok(Date.now() - startedAt < 5_000, 'the probe must stop as soon as the limit is exceeded');
+    pid = Number(await readFile(pidFile, 'utf8'));
+    let alive = true;
+    for (let attempt = 0; attempt < 40 && alive; attempt += 1) {
+      try { process.kill(pid, 0); } catch { alive = false; }
+      if (alive) await delay(25);
+    }
+    assert.equal(alive, false, 'the oversized probe must be terminated, not left running');
+  } finally {
+    if (pid === undefined) {
+      try { pid = Number(await readFile(pidFile, 'utf8')); } catch { /* The child did not start. */ }
+    }
+    if (pid !== undefined) { try { process.kill(pid, 'SIGKILL'); } catch { /* Already reaped. */ } }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('Windows timeout cleanup kills the probe shim and its descendant only', {
   skip: process.platform !== 'win32',

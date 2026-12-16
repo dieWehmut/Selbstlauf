@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { extname, relative, resolve } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { chooseCodexPrompt } from '../domain/policy.js';
 import type { AuditEvent, SessionSnapshot, WatchdogConfig } from '../domain/types.js';
 import type { AuditStore } from '../store/audit-store.js';
@@ -711,9 +711,9 @@ export class WatchdogHttpServer {
   }
 
   private async serveStatic(requestPath: string, response: ServerResponse): Promise<boolean> {
-    const relativePath = requestPath === '/' ? 'index.html' : decodeURIComponent(requestPath.slice(1));
-    let filePath = resolve(this.staticDirectory!, relativePath);
-    if (relative(this.staticDirectory!, filePath).startsWith('..')) throw new HttpError(403, 'invalid static path');
+    const resolved = resolveStaticPath(this.staticDirectory!, requestPath);
+    const relativePath = resolved.relativePath;
+    let filePath = resolved.filePath;
     try {
       if ((await stat(filePath)).isDirectory()) filePath = resolve(filePath, 'index.html');
       const body = await readFile(filePath);
@@ -742,6 +742,52 @@ function claudeHookStatus(
     manualReviewRequired: installation.manualReviewRequired,
     ...(installation.lastError === undefined ? {} : { lastError: installation.lastError }),
   });
+}
+
+/**
+ * Resolve a request path below the static directory.
+ *
+ * `path.relative(root, target)` returns an absolute path on Windows when `target` is on another
+ * drive or is a UNC path, so checking only for a `..` prefix lets an encoded `%5C%5Cserver...` or
+ * `..%5C` request escape the directory. Validate the decoded path itself (both separators, drive
+ * and UNC prefixes, traversal segments, control characters) and the resolved relation to the root.
+ */
+function resolveStaticPath(
+  rootDirectory: string,
+  requestPath: string,
+): { readonly relativePath: string; readonly filePath: string } {
+  let relativePath: string;
+  try {
+    relativePath = requestPath === '/' ? 'index.html' : decodeURIComponent(requestPath.slice(1));
+  } catch {
+    throw new HttpError(403, 'invalid static path');
+  }
+  if (relativePath.length === 0 || /[\u0000-\u001f\u007f-\u009f]/u.test(relativePath)) {
+    throw new HttpError(403, 'invalid static path');
+  }
+  const segments = relativePath.split(/[\\/]+/u);
+  if (
+    relativePath.startsWith('/') || relativePath.startsWith('\\') ||
+    relativePath.includes(':') ||
+    segments.includes('..')
+  ) {
+    throw new HttpError(403, 'invalid static path');
+  }
+  const filePath = resolve(rootDirectory, relativePath);
+  const relativeResolved = relative(rootDirectory, filePath);
+  if (
+    relativeResolved === '..' ||
+    relativeResolved.startsWith(`..${sep}`) ||
+    relativeResolved.startsWith('../') ||
+    relativeResolved.startsWith('..\\') ||
+    isAbsolute(relativeResolved) ||
+    relativeResolved.startsWith('/') ||
+    relativeResolved.startsWith('\\') ||
+    /^[A-Za-z]:/u.test(relativeResolved)
+  ) {
+    throw new HttpError(403, 'invalid static path');
+  }
+  return { relativePath, filePath };
 }
 
 class HttpError extends Error {

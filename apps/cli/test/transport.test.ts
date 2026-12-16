@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PassThrough, Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 
-import { ConsoleTransport } from '../src/transport/console-bridge.js';
+import {
+  CONSOLE_BRIDGE_SCRIPT_CANDIDATES,
+  ConsoleTransport,
+  resolveConsoleBridgeScriptPath,
+} from '../src/transport/console-bridge.js';
 import { PtyTransport } from '../src/transport/pty-transport.js';
 
 const execFileAsync = promisify(execFile);
@@ -279,6 +283,63 @@ test('bridge responses for another command fail closed', async () => {
     assert.equal(result.kind, 'cannot-inject');
     assert.equal(result.error.code, 'bridge-protocol');
   });
+});
+
+test('ConsoleBridge path resolution covers repository and packaged layouts', async () => {
+  assert.deepEqual(CONSOLE_BRIDGE_SCRIPT_CANDIDATES, [
+    ['ConsoleBridge.ps1'],
+    ['..', '..', '..', '..', '..', 'native', 'windows', 'ConsoleBridge.ps1'],
+  ]);
+
+  const root = await mkdtemp(join(tmpdir(), 'console-bridge-path-'));
+  try {
+    // Repository layout: tsc emits apps/cli/dist/src/transport, five levels below the repository root.
+    const moduleDirectory = join(root, 'apps', 'cli', 'dist', 'src', 'transport');
+    const repositoryScript = join(root, 'native', 'windows', 'ConsoleBridge.ps1');
+    await mkdir(join(root, 'native', 'windows'), { recursive: true });
+    await writeFile(repositoryScript, '# repository script\n', 'utf8');
+    const repositoryModule = pathToFileURL(join(moduleDirectory, 'console-bridge.js')).href;
+    assert.equal(resolveConsoleBridgeScriptPath(repositoryModule), repositoryScript);
+
+    // Built layout: the CLI build copies the script beside the compiled module.
+    const builtScript = join(moduleDirectory, 'ConsoleBridge.ps1');
+    await mkdir(moduleDirectory, { recursive: true });
+    await writeFile(builtScript, '# built script\n', 'utf8');
+    assert.equal(resolveConsoleBridgeScriptPath(repositoryModule), builtScript);
+
+    // Packaged layout: resources/service-dist/src/transport/console-bridge.js must resolve its sibling,
+    // never a path five directories above resources (which was the old, unpackaged failure).
+    const packagedResources = join(root, 'resources');
+    const packagedDirectory = join(packagedResources, 'service-dist', 'src', 'transport');
+    const packagedScript = join(packagedDirectory, 'ConsoleBridge.ps1');
+    await mkdir(packagedDirectory, { recursive: true });
+    await writeFile(packagedScript, '# packaged script\n', 'utf8');
+    const packagedModule = pathToFileURL(join(packagedDirectory, 'console-bridge.js')).href;
+    assert.equal(resolveConsoleBridgeScriptPath(packagedModule), packagedScript);
+    assert.notEqual(
+      resolveConsoleBridgeScriptPath(packagedModule),
+      join(packagedDirectory, '..', '..', '..', '..', '..', 'native', 'windows', 'ConsoleBridge.ps1'),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the CLI build stages ConsoleBridge.ps1 beside the compiled transport module', async () => {
+  const builtScript = join(
+    repositoryRoot,
+    'apps',
+    'cli',
+    'dist',
+    'src',
+    'transport',
+    'ConsoleBridge.ps1',
+  );
+  assert.equal(
+    await readFile(builtScript, 'utf8'),
+    await readFile(consoleBridgePath, 'utf8'),
+    'npm run build must copy native/windows/ConsoleBridge.ps1 into dist/src/transport',
+  );
 });
 
 test(
