@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,6 +12,7 @@ import {
   createDesktopPtyBackend,
   type WatchdogServiceModule,
 } from '../src/service-host.js';
+import { waitForHealth, watchdogOrigin } from '../src/service.js';
 
 test('resolves the repository layout when the app is not packaged', () => {
   const appRoot = resolve('apps', 'desktop');
@@ -147,6 +149,120 @@ test('adopts a healthy recorded service instead of starting another', async () =
     assert.equal(started, 0);
     await host.stop();
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('adopts a recorded service whose health carries the watchdog identity', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-adopt-identity-'));
+  const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
+  await mkdir(stateDirectory, { recursive: true });
+  await mkdir(join(root, 'service-dist', 'src'), { recursive: true });
+  await mkdir(join(root, 'web-dist'), { recursive: true });
+  await writeFile(join(root, 'service-dist', 'src', 'index.js'), '', 'utf8');
+
+  let origin = '';
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({
+        ok: true,
+        running: true,
+        watchdogRunning: true,
+        dryRun: false,
+        loopbackOnly: true,
+        startedAtMs: 1_700_000_000_000,
+        lastPollAtMs: null,
+        nowMs: 1_700_000_001_000,
+        url: origin,
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  origin = watchdogOrigin(address.port);
+  await writeFile(
+    join(stateDirectory, 'watchdog.pid.json'),
+    JSON.stringify({ pid: 987654, port: String(address.port), entryPath: 'X' }),
+    'utf8',
+  );
+
+  let started = 0;
+  try {
+    const host = await startBundledService({
+      appRoot: root,
+      environment: { LOCALAPPDATA: root } as NodeJS.ProcessEnv,
+      resourcesPath: root,
+      probeHealth: (target) => waitForHealth(target, { timeoutMs: 500, intervalMs: 25 }),
+      loadServiceModule: async () => ({
+        startWatchdogProcess: async () => {
+          started += 1;
+          return { server: { url: () => 'http://127.0.0.1:1' }, stop: async () => undefined };
+        },
+      }),
+    });
+    assert.equal(host.reused, true);
+    assert.equal(host.pid, 987654);
+    assert.equal(host.origin, origin);
+    assert.equal(started, 0);
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('starts its own service when the recorded port answers a generic 2xx', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-impostor-'));
+  const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
+  await mkdir(stateDirectory, { recursive: true });
+  await mkdir(join(root, 'service-dist', 'src'), { recursive: true });
+  await mkdir(join(root, 'web-dist'), { recursive: true });
+  await writeFile(join(root, 'service-dist', 'src', 'index.js'), '', 'utf8');
+
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      // Another local server answering 2xx must not be mistaken for the watchdog.
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('{"ok":true}');
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await writeFile(
+    join(stateDirectory, 'watchdog.pid.json'),
+    JSON.stringify({ pid: 555, port: String(address.port), entryPath: 'X' }),
+    'utf8',
+  );
+
+  let started = 0;
+  try {
+    const host = await startBundledService({
+      appRoot: root,
+      environment: { LOCALAPPDATA: root } as NodeJS.ProcessEnv,
+      resourcesPath: root,
+      probeHealth: (target) => waitForHealth(target, { timeoutMs: 200, intervalMs: 25 }),
+      loadServiceModule: async () => ({
+        startWatchdogProcess: async () => {
+          started += 1;
+          return { server: { url: () => 'http://127.0.0.1:49007' }, stop: async () => undefined };
+        },
+      }),
+    });
+    assert.equal(host.reused, false);
+    assert.equal(host.origin, 'http://127.0.0.1:49007');
+    assert.equal(host.pid, process.pid);
+    assert.equal(started, 1);
+    await host.stop();
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     await rm(root, { recursive: true, force: true });
   }
 });

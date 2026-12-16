@@ -72,6 +72,7 @@ export interface ResolvedTarget {
 
 export async function resolveDesktopTarget(
   environment: NodeJS.ProcessEnv = process.env,
+  options: { readonly timeoutMs?: number; readonly intervalMs?: number } = {},
 ): Promise<ResolvedTarget> {
   const stateDirectory = resolveStateDirectory(environment);
   const record = await readWatchdogRecord(stateDirectory);
@@ -79,7 +80,7 @@ export async function resolveDesktopTarget(
     return { kind: 'placeholder', url: placeholderUrl(), pid: null };
   }
   const origin = watchdogOrigin(record.port);
-  if (!(await waitForHealth(origin))) {
+  if (!(await waitForHealth(origin, options))) {
     return { kind: 'placeholder', url: placeholderUrl(), pid: null };
   }
   return { kind: 'service', url: origin, pid: record.pid };
@@ -127,6 +128,8 @@ export interface ElectronShell {
     on(event: 'window-all-closed', listener: () => void): void;
     on(event: 'second-instance', listener: () => void): void;
     quit(): void;
+    /** Electron's immediate exit; used when startup failed and the process must not linger. */
+    exit?(status?: number): void;
     isPackaged?: boolean;
     requestSingleInstanceLock?(): boolean;
   };
@@ -282,6 +285,70 @@ export function createAgentWindowManager(shell: ElectronShell, request: DesktopW
     return task;
   };
   return { open, all: () => [...windows.values()] as readonly ManagedWindow[] };
+}
+
+export interface MainWindowManagerOptions {
+  /** Resolve the service origin for a recreated window; null until startup finishes. */
+  readonly serviceOrigin: () => string | null;
+  /** Build a fresh main window pointed at the given service origin. */
+  readonly createWindow: (serviceOrigin: string) => ManagedWindow;
+  /** Runs on every main window's close event (the hide-to-tray hook). */
+  readonly onClose: (event: { preventDefault(): void }) => void;
+}
+
+export interface MainWindowManager {
+  /** The live main window, or null before creation and after it closed. */
+  current(): ManagedWindow | null;
+  /** Track a window created by `hostAndLaunch`. */
+  adopt(window: ManagedWindow): ManagedWindow;
+  /** Return the live main window, recreating and reloading it when gone. */
+  ensure(): ManagedWindow;
+  /** Bring the main window to the foreground, recreating it when needed. */
+  reveal(): void;
+}
+
+/**
+ * Track the main window across hide-to-tray and real closes.
+ *
+ * A closed window is dropped immediately: keeping the destroyed reference made
+ * the tray's "打开主界面" and a second launch call `show()` on a dead Electron
+ * object, which throws and left the app with no way back to its window. When no
+ * live window exists, `ensure` builds a new one on the hosted service origin.
+ */
+export function createMainWindowManager(options: MainWindowManagerOptions): MainWindowManager {
+  let window: ManagedWindow | null = null;
+  const wire = (opened: ManagedWindow): ManagedWindow => {
+    window = opened;
+    opened.on('close', (event) => options.onClose(event));
+    opened.on('closed', () => {
+      if (window === opened) window = null;
+    });
+    return opened;
+  };
+  const ensure = (): ManagedWindow => {
+    const current = window;
+    if (current !== null && current.isDestroyed() !== true) return current;
+    const origin = options.serviceOrigin();
+    if (origin === null) throw new Error('the main window cannot reopen before the service origin is known');
+    const opened = wire(options.createWindow(origin));
+    void (async () => {
+      try {
+        await opened.loadURL(origin);
+        await verifyPreloadBridge(opened);
+      } catch (error) {
+        process.stderr.write(`main window reload failed: ${error instanceof Error ? error.message : String(error)}\n`);
+        if (window === opened) window = null;
+        if (opened.isDestroyed() !== true) opened.destroy?.();
+      }
+    })();
+    return opened;
+  };
+  return {
+    current: () => window,
+    adopt: wire,
+    ensure,
+    reveal: () => showWindow(ensure()),
+  };
 }
 
 export async function launchDesktop(
@@ -573,6 +640,68 @@ export function createRendererSender(
   };
 }
 
+export interface StartupApplication {
+  exit?(status?: number): void;
+  quit(): void;
+}
+
+export interface StartupFailureOptions {
+  /** Print the failure; defaults to stderr. */
+  readonly report?: (message: string) => void;
+  /** Last-resort termination when Electron exposes no app; defaults to process.exit. */
+  readonly terminate?: (code: number) => void;
+}
+
+export interface StartupFailureHandler {
+  /** Remember the Electron app and cleanup to run if startup fails. */
+  attach(app: StartupApplication, cleanup: () => Promise<void> | void): void;
+  /** Report, clean up, then actually terminate the process. */
+  handle(error: unknown): Promise<void>;
+}
+
+/**
+ * The entry point's fatal-error path.
+ *
+ * Setting `process.exitCode` alone does not stop Electron's main process: the
+ * app keeps running without a window, still holds the single-instance lock, and
+ * a second launch silently quits. A failed startup must tear its service down
+ * and exit for real.
+ */
+export function createStartupFailureHandler(options: StartupFailureOptions = {}): StartupFailureHandler {
+  let app: StartupApplication | null = null;
+  let cleanup: (() => Promise<void> | void) | null = null;
+  const report = options.report ?? ((message: string) => { process.stderr.write(message); });
+  const terminate = options.terminate ?? ((code: number) => { process.exit(code); });
+  return {
+    attach(application, release) {
+      app = application;
+      cleanup = release;
+    },
+    async handle(error: unknown): Promise<void> {
+      report(`${error instanceof Error ? error.message : String(error)}\n`);
+      const release = cleanup;
+      cleanup = null;
+      try {
+        await release?.();
+      } catch {
+        // A failing cleanup must not keep a broken startup alive.
+      }
+      process.exitCode = 1;
+      if (app?.exit !== undefined) {
+        app.exit(1);
+        return;
+      }
+      if (app?.quit !== undefined) {
+        app.quit();
+        return;
+      }
+      terminate(1);
+    },
+  };
+}
+
+const startupFailure = createStartupFailureHandler();
+
 export async function main(): Promise<void> {
   const shell = (await import('electron' as string)) as unknown as ElectronShell;
   const { app } = shell;
@@ -607,12 +736,22 @@ export async function main(): Promise<void> {
   let locale: DesktopLocale = DEFAULT_DESKTOP_LOCALE;
 
   let tray: TrayController | null = null;
-  let window: ManagedWindow | null = null;
   let serviceHost: BundledServiceHost | null = null;
   let agentWindows: ReturnType<typeof createAgentWindowManager> | null = null;
+  let serviceOrigin: string | null = null;
+
+  const mainWindow = createMainWindowManager({
+    serviceOrigin: () => serviceOrigin,
+    createWindow: (origin) => openWindow(shell, {
+      serviceOrigin: origin,
+      preloadPath,
+      ...windowIcon(appRoot, resourcesPath),
+    }),
+    onClose: (event) => lifecycle.handleWindowClose(event),
+  });
 
   const lifecycle = createLifecycle({
-    window: () => window,
+    window: () => mainWindow.current(),
     closeToTray: () => closeToTray,
     shutdown: {
       stopService: async () => {
@@ -627,6 +766,15 @@ export async function main(): Promise<void> {
     hasTray: () => tray !== null && tray.tray !== null,
   });
 
+  startupFailure.attach(app, async () => {
+    await serviceHost?.stop().catch(() => undefined);
+    serviceHost = null;
+    tray?.destroy();
+    tray = null;
+    const current = mainWindow.current();
+    if (current !== null && current.isDestroyed() !== true) current.destroy?.();
+  });
+
   // Preferences are read before the window opens so the first close already
   // honours them; a state directory that cannot be read keeps the defaults.
   const stored = await readDesktopSettings(stateDirectory).catch(() => DEFAULT_DESKTOP_SETTINGS);
@@ -634,10 +782,10 @@ export async function main(): Promise<void> {
   locale = stored.locale;
   const t = (key: Parameters<typeof nativeMessage>[1], parameters = {}) => nativeMessage(locale, key, parameters);
 
-  const sendToRenderer = createRendererSender(() => window);
+  const sendToRenderer = createRendererSender(() => mainWindow.current());
   const rebuildApplicationMenu = () => installApplicationMenu(shell, {
     send: sendToRenderer,
-    hide: () => window?.hide(),
+    hide: () => mainWindow.current()?.hide(),
     openExternal: (url) => { void shell.shell.openExternal(url); },
   }, locale);
 
@@ -653,11 +801,11 @@ export async function main(): Promise<void> {
    * populated by the time a report arrives.
    */
   registerShellHandlers(shell, {
-    window: () => window,
+    window: () => mainWindow.current(),
     locale: () => locale,
     windowForEvent: (event) => {
       const sender = (event as { sender?: unknown } | null)?.sender;
-      return [window, ...(agentWindows?.all() ?? [])].find((candidate) => candidate !== null && candidate.webContents === sender) ?? null;
+      return [mainWindow.current(), ...(agentWindows?.all() ?? [])].find((candidate) => candidate !== null && candidate.webContents === sender) ?? null;
     },
     openAgentWindow: async (sessionId) => {
       if (agentWindows === null) throw new Error(t('serviceStarting'));
@@ -677,7 +825,7 @@ export async function main(): Promise<void> {
       return saved;
     },
     settingsChanged: (settings) => {
-      for (const viewer of [window, ...(agentWindows?.all() ?? [])]) {
+      for (const viewer of [mainWindow.current(), ...(agentWindows?.all() ?? [])]) {
         if (viewer !== null && !viewer.isDestroyed()) viewer.webContents.send?.(SHELL_CHANNELS.settingsChanged, settings);
       }
     },
@@ -791,8 +939,7 @@ export async function main(): Promise<void> {
       ...(app.isPackaged === true && typeof resourcesPath === 'string' ? { resourcesPath } : {}),
       onHost: (host) => { serviceHost = host; },
       attach: (opened) => {
-        window = opened;
-        opened.on('close', (event) => lifecycle.handleWindowClose(event));
+        mainWindow.adopt(opened);
         // Verify the renderer really received the bridge. A preload that fails to
         // load is otherwise invisible: the renderer's calls are fire-and-forget,
         // so the window simply loses its title-bar colour report, the menus their
@@ -812,8 +959,7 @@ export async function main(): Promise<void> {
     }
     process.stderr.write(`${message}\nfalling back to the recorded watchdog service\n`);
     const opened = openWindow(shell, { serviceOrigin: fallback.url, preloadPath, ...windowIcon(appRoot, resourcesPath) });
-    opened.on('close', (event) => lifecycle.handleWindowClose(event));
-    window = opened;
+    mainWindow.adopt(opened);
     try {
       await opened.loadURL(fallback.url);
     } catch (fallbackError) {
@@ -821,12 +967,12 @@ export async function main(): Promise<void> {
       serviceHost = null;
       throw fallbackError;
     }
-    opened.on('closed', () => undefined);
     hosted = { target: fallback, host: serviceHost, window: opened };
   }
   serviceHost = hosted.host;
 
   const origin = hosted.target.url;
+  serviceOrigin = origin;
   agentWindows = createAgentWindowManager(shell, {
     serviceOrigin: origin, preloadPath, ...windowIcon(appRoot, resourcesPath),
     locale: () => locale,
@@ -839,7 +985,7 @@ export async function main(): Promise<void> {
   });
   const startupClient = { origin };
 
-  const revealWindow = () => showWindow(window);
+  const revealWindow = () => mainWindow.reveal();
 
   rebuildApplicationMenu();
 
@@ -855,7 +1001,10 @@ export async function main(): Promise<void> {
       },
     },
     actions: {
-      window: () => window,
+      // The tray is the way back into a window that was really closed
+      // (close-to-tray off, or no tray with another window still open), so it
+      // asks for a live window and lets the manager recreate one when needed.
+      window: () => mainWindow.ensure(),
       send: sendToRenderer,
       readStartup: () => readStartupState(startupClient).then((state) => state.installed),
       toggleStartup: (installed) =>
@@ -930,10 +1079,7 @@ const PLACEHOLDER_HTML = `<!doctype html>
 // Electron sets process.argv[1] to the app directory (".") or the script path while the
 // module is imported, and omits it entirely for a packaged launch.
 if (isMainModule(process.argv, import.meta.url, { isPackaged: isPackagedProcess() })) {
-  void main().catch((error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
-  });
+  void main().catch((error: unknown) => startupFailure.handle(error));
 }
 
 /** Electron defines resourcesPath only in a packaged build. */

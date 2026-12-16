@@ -289,3 +289,20 @@ test('destroying the tray is idempotent', () => {
 test('showWindow does nothing without a window', () => {
   showWindow(null);
 });
+
+test('showWindow ignores a destroyed window instead of throwing', () => {
+  let shown = 0;
+  let focused = 0;
+  const destroyed: TrayWindow = {
+    show: () => {
+      shown += 1;
+    },
+    focus: () => {
+      focused += 1;
+    },
+    isDestroyed: () => true,
+  };
+  assert.doesNotThrow(() => showWindow(destroyed));
+  assert.equal(shown, 0, 'a destroyed Electron window must not be shown');
+  assert.equal(focused, 0);
+});

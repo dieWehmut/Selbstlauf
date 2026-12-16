@@ -25,6 +25,7 @@ export interface TrayWindow {
   focus(): void;
   isMinimized?(): boolean;
   restore?(): void;
+  isDestroyed?(): boolean;
 }
 
 export interface TrayLike {
@@ -112,7 +113,7 @@ export function buildTrayMenuTemplate(
 
 /** Bring the window to the foreground, restoring it if it was minimised. */
 export function showWindow(window: TrayWindow | null): void {
-  if (window === null) return;
+  if (window === null || window.isDestroyed?.() === true) return;
   if (window.isMinimized?.() === true) window.restore?.();
   window.show();
   window.focus();

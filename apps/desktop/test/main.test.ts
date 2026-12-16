@@ -8,7 +8,9 @@ import { pathToFileURL } from 'node:url';
 
 import {
   DEFAULT_WINDOW,
+  createMainWindowManager,
   createRendererSender,
+  createStartupFailureHandler,
   hostAndLaunch,
   installApplicationMenu,
   isMainModule,
@@ -20,10 +22,12 @@ import {
   verifyPreloadBridge,
   type ElectronShell,
   type ElectronWindow,
+  type ManagedWindow,
 } from '../src/main.js';
 import { PROJECT_HOMEPAGE, RENDERER_COMMANDS, type MenuItemTemplate } from '../src/menu.js';
 import { SHELL_CHANNELS } from '../src/shell-actions.js';
 import { createLifecycle } from '../src/lifecycle.js';
+import { installTray } from '../src/tray.js';
 
 interface StubWindow {
   readonly loaded: string[];
@@ -160,10 +164,21 @@ test('paints the placeholder page in the console palette rather than an unrelate
 test('opens a hardened window pointed at a healthy watchdog service', async () => {
   const localAppData = await mkdtemp(join(tmpdir(), 'desktop-launch-'));
   const stateDirectory = join(localAppData, 'ai-cli-bypass', 'continuation');
+  let origin = '';
   const server = createServer((request, response) => {
     if (request.url === '/api/health') {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end('{"ok":true}');
+      response.end(JSON.stringify({
+        ok: true,
+        running: true,
+        watchdogRunning: true,
+        dryRun: false,
+        loopbackOnly: true,
+        startedAtMs: 1_700_000_000_000,
+        lastPollAtMs: null,
+        nowMs: 1_700_000_001_000,
+        url: origin,
+      }));
       return;
     }
     response.writeHead(404);
@@ -172,6 +187,7 @@ test('opens a hardened window pointed at a healthy watchdog service', async () =
   await new Promise<void>((resolve_) => server.listen(0, '127.0.0.1', resolve_));
   const address = server.address();
   assert.ok(address !== null && typeof address === 'object');
+  origin = `http://127.0.0.1:${address.port}`;
   await mkdir(stateDirectory, { recursive: true });
   await writeFile(join(stateDirectory, 'watchdog.pid.json'), JSON.stringify({
     pid: 4321,
@@ -976,4 +992,254 @@ test('reports a missing bridge, an unsandboxed renderer, and leaked globals', as
 
 test('a window without executeJavaScript is reported rather than throwing', async () => {
   assert.equal(await verifyPreloadBridge({ webContents: {} } as never), false);
+});
+
+test('a fatal startup failure cleans up and exits through Electron instead of lingering', async () => {
+  const log: string[] = [];
+  const originalExitCode = process.exitCode;
+  const handler = createStartupFailureHandler({
+    report: (message) => log.push(message.trim()),
+    terminate: () => {
+      log.push('terminate');
+    },
+  });
+  handler.attach(
+    {
+      exit: (status?: number) => {
+        log.push(`exit:${String(status)}`);
+      },
+      quit: () => {
+        log.push('quit');
+      },
+    },
+    async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      log.push('cleanup');
+    },
+  );
+  let observedExitCode: number | string | null | undefined;
+  try {
+    await handler.handle(new Error('bundled watchdog service not found'));
+    observedExitCode = process.exitCode;
+  } finally {
+    process.exitCode = originalExitCode;
+  }
+  assert.deepEqual(log, ['bundled watchdog service not found', 'cleanup', 'exit:1']);
+  assert.equal(observedExitCode, 1);
+});
+
+test('a fatal startup falls back to app.quit and finally process termination', async () => {
+  const originalExitCode = process.exitCode;
+  const log: string[] = [];
+  const quitting = createStartupFailureHandler({
+    report: () => undefined,
+    terminate: () => {
+      log.push('terminate');
+    },
+  });
+  quitting.attach(
+    {
+      quit: () => {
+        log.push('quit');
+      },
+    },
+    async () => {
+      throw new Error('cleanup failed');
+    },
+  );
+  const terminating = createStartupFailureHandler({
+    report: () => undefined,
+    terminate: (code: number) => {
+      log.push(`terminate:${code}`);
+    },
+  });
+  try {
+    await quitting.handle(new Error('startup failed'));
+    await terminating.handle(new Error('startup failed'));
+  } finally {
+    process.exitCode = originalExitCode;
+  }
+  assert.deepEqual(log, ['quit', 'terminate:1'], 'a failing cleanup still exits');
+});
+
+function mainWindowStub(options: { loadError?: Error } = {}) {
+  const closeListeners: Array<(event: { preventDefault(): void }) => void> = [];
+  const closedListeners: Array<() => void> = [];
+  const state = {
+    shown: 0,
+    focused: 0,
+    restored: 0,
+    minimized: false,
+    destroyed: false,
+    loads: [] as string[],
+  };
+  const window = {
+    webContents: {},
+    loadURL: async (url: string) => {
+      state.loads.push(url);
+      if (options.loadError !== undefined) throw options.loadError;
+    },
+    on: (event: string, listener: (...args: never[]) => void) => {
+      if (event === 'close') {
+        closeListeners.push(listener as unknown as (event: { preventDefault(): void }) => void);
+      }
+      if (event === 'closed') {
+        closedListeners.push(listener as unknown as () => void);
+      }
+    },
+    once: () => undefined,
+    show: () => {
+      state.shown += 1;
+    },
+    hide: () => undefined,
+    focus: () => {
+      state.focused += 1;
+    },
+    isMinimized: () => state.minimized,
+    restore: () => {
+      state.restored += 1;
+    },
+    isDestroyed: () => state.destroyed,
+    destroy: () => {
+      state.destroyed = true;
+    },
+  };
+  return {
+    window: window as unknown as ManagedWindow,
+    state,
+    emitClose: (event: { preventDefault(): void }) => {
+      for (const listener of closeListeners) listener(event);
+    },
+    emitClosed: () => {
+      state.destroyed = true;
+      for (const listener of closedListeners) listener();
+    },
+  };
+}
+
+test('clears a closed main window and recreates it when revealed again', async () => {
+  const origin = 'http://127.0.0.1:48920';
+  const created: Array<ReturnType<typeof mainWindowStub>> = [];
+  let closes = 0;
+  const manager = createMainWindowManager({
+    serviceOrigin: () => origin,
+    createWindow: (target) => {
+      assert.equal(target, origin);
+      const stub = mainWindowStub();
+      created.push(stub);
+      return stub.window;
+    },
+    onClose: () => {
+      closes += 1;
+    },
+  });
+  const initial = mainWindowStub();
+  manager.adopt(initial.window);
+  assert.equal(manager.current(), initial.window);
+
+  initial.emitClose({ preventDefault: () => undefined });
+  assert.equal(closes, 1, 'the close hook stays wired to the lifecycle');
+
+  initial.emitClosed();
+  assert.equal(manager.current(), null, 'a closed window is dropped immediately');
+
+  manager.reveal();
+  assert.equal(created.length, 1);
+  assert.equal(manager.current(), created[0]!.window);
+  assert.deepEqual(created[0]!.state.loads, [origin]);
+  assert.equal(created[0]!.state.shown, 1);
+  assert.equal(created[0]!.state.focused, 1);
+
+  manager.reveal();
+  assert.equal(created.length, 1, 'a live window is reused rather than recreated');
+  assert.equal(created[0]!.state.shown, 2);
+
+  // A reference destroyed before its closed event is replaced, never shown.
+  created[0]!.state.destroyed = true;
+  manager.reveal();
+  assert.equal(created.length, 2);
+  assert.equal(created[1]!.state.shown, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test('the tray open action recreates the main window after it was closed', () => {
+  const origin = 'http://127.0.0.1:48920';
+  const created: Array<ReturnType<typeof mainWindowStub>> = [];
+  const manager = createMainWindowManager({
+    serviceOrigin: () => origin,
+    createWindow: () => {
+      const stub = mainWindowStub();
+      created.push(stub);
+      return stub.window;
+    },
+    onClose: () => undefined,
+  });
+  const initial = mainWindowStub();
+  manager.adopt(initial.window);
+  const menus: MenuItemTemplate[][] = [];
+  const controller = installTray({
+    locale: 'zh-CN',
+    dependencies: {
+      createIcon: () => null,
+      createTray: () => ({
+        setContextMenu: (menu: unknown) => menus.push(menu as MenuItemTemplate[]),
+        on: () => undefined,
+      }),
+      buildMenu: (template) => [...template],
+    },
+    actions: {
+      window: () => manager.ensure(),
+      send: () => undefined,
+      readStartup: async () => false,
+      toggleStartup: async () => false,
+      quit: () => undefined,
+    },
+  });
+  const open = () => menus.at(-1)?.find((item) => item.label === '打开主界面')?.click?.();
+
+  open();
+  assert.equal(initial.state.shown, 1);
+  assert.equal(created.length, 0);
+
+  initial.emitClosed();
+  open();
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0]!.state.loads, [origin]);
+  assert.equal(created[0]!.state.shown, 1);
+  controller.destroy();
+});
+
+test('refuses a stale recorded service whose port answers a generic 2xx', async () => {
+  const localAppData = await mkdtemp(join(tmpdir(), 'desktop-impostor-'));
+  const stateDirectory = join(localAppData, 'ai-cli-bypass', 'continuation');
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('{"ok":true}');
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve_) => server.listen(0, '127.0.0.1', resolve_));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await mkdir(stateDirectory, { recursive: true });
+  await writeFile(join(stateDirectory, 'watchdog.pid.json'), JSON.stringify({
+    pid: 4321,
+    port: String(address.port),
+    entryPath: 'X',
+  }), 'utf8');
+  try {
+    const target = await resolveDesktopTarget(
+      { LOCALAPPDATA: localAppData } as NodeJS.ProcessEnv,
+      { timeoutMs: 200, intervalMs: 25 },
+    );
+    assert.equal(target.kind, 'placeholder', 'an unrelated 2xx must not become the preload target');
+    assert.equal(target.pid, null);
+    assert.equal(target.url, placeholderUrl());
+  } finally {
+    await new Promise<void>((resolve_) => server.close(() => resolve_()));
+    await rm(localAppData, { recursive: true, force: true });
+  }
 });
