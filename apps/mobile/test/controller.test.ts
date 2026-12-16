@@ -572,6 +572,28 @@ describe("useRemoteControl", () => {
     expect(control.actionError.value).toBe("Output unavailable");
     control.dispose();
   });
+
+  it("ignores a delayed update from a non-active computer or session", async () => {
+    const { control, first, second } = setup();
+    await control.connect();
+    await control.openAgent(first.agent as AgentSession);
+    const pendingResize = deferred<unknown>();
+    const original = first.request.getMockImplementation()!;
+    first.request.mockImplementation((path, method, data) =>
+      path === "/agents/agent-1/resize" ? pendingResize.promise : original(path, method, data));
+    const resizing = control.resizeAgent(120, 50);
+    await vi.waitFor(() => expect(first.request).toHaveBeenCalledWith("/agents/agent-1/resize", "POST", { cols: 120, rows: 50 }));
+
+    expect(await control.connect({ address: "http://other:48921", name: "Other" })).toBe(true);
+    await control.openAgent(second.agent as AgentSession);
+    pendingResize.resolve({ ...first.agent, cols: 120, rows: 50 });
+
+    expect(await resizing).toBe(false);
+    expect(control.connected.value).toBe("http://other:48921");
+    expect(control.selectedAgent.value).toMatchObject({ id: second.agent.id, cols: 100, rows: 30 });
+    expect(control.agents.value).toEqual([second.agent]);
+    control.dispose();
+  });
 });
 
 describe("restoring a selected target", () => {

@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import type { Terminal, ITheme } from "@xterm/xterm";
 import type { AgentOutput, AgentSession } from "../client";
+import { createResizeQueue } from "../../../web/src/agents/terminal-resize";
 import { createTerminalSubmitter } from "./terminal-submit";
 import "@xterm/xterm/css/xterm.css";
 
@@ -24,7 +25,6 @@ let inputTail: Promise<void> = Promise.resolve();
 let pasteCapture: { readonly writes: Promise<void>[]; readonly onAccepted: (count: number) => void; payload: string | null } | null = null;
 let pendingPastePayload: { readonly text: string; readonly payload: string } | null = null;
 let outputTail: Promise<void> = Promise.resolve();
-let resizeTail: Promise<void> = Promise.resolve();
 let cleanup: (() => void) | undefined;
 
 function report(cause: unknown) {
@@ -147,12 +147,11 @@ onMounted(async () => {
       } else void queueInput(data).catch(report);
     });
     term.attachCustomKeyEventHandler((event) => !(event.ctrlKey && event.key.toLowerCase() === "c" && term.hasSelection()));
-    const resized = term.onResize(({ cols, rows }) => {
-      resizeTail = resizeTail.then(async () => {
-        if (!canInput()) return;
-        if (!await props.resize(cols, rows, props.session.id)) throw new Error("电脑终端尺寸未能更新，请检查连接");
-      }).catch(report);
-    });
+    const resizeQueue = createResizeQueue(async (cols, rows) => {
+      if (!canInput()) return;
+      if (!await props.resize(cols, rows, props.session.id)) throw new Error("电脑终端尺寸未能更新，请检查连接");
+    }, report);
+    const resized = term.onResize(({ cols, rows }) => { resizeQueue.request(cols, rows); });
     const refit = () => { if (active && element.clientWidth > 0) fit.fit(); };
     const sizeObserver = new ResizeObserver(refit);
     sizeObserver.observe(element);

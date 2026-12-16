@@ -5,6 +5,7 @@ import { CornerDownLeft, RefreshCw, Send } from 'lucide-react';
 import type { Terminal, ITheme } from '@xterm/xterm';
 import type { AgentApi, AgentSession } from '../api/agents';
 import { TerminalInputQueue, TerminalSubmitter } from './terminal-input';
+import { createResizeQueue } from './terminal-resize';
 import { readStoredString, storeString } from './browser-storage';
 import '@xterm/xterm/css/xterm.css';
 
@@ -92,7 +93,6 @@ export function AgentTerminal(props: {
       let online = false;
       let cursor = 0;
       let status = props.session.status;
-      let resizeTail = Promise.resolve();
       const report = (cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); };
       const dataListener = term.onData((data) => {
         if (!canInput || status !== 'running') return;
@@ -102,12 +102,13 @@ export function AgentTerminal(props: {
       });
       term.attachCustomKeyEventHandler((event) => !(event.ctrlKey && event.key.toLowerCase() === 'c' && term.hasSelection()));
       element.querySelector('textarea')?.setAttribute('aria-label', terminalInputLabel.current);
+      const resizeQueue = createResizeQueue(async (cols, rows) => {
+        if (!active || status !== 'running') return;
+        await props.api.resize(props.session.id, cols, rows);
+      }, report);
       const resize = term.onResize(({ cols, rows }) => {
         if (status !== 'running') return;
-        resizeTail = resizeTail.then(async () => {
-          if (!active || status !== 'running') return;
-          try { await props.api.resize(props.session.id, cols, rows); } catch (cause) { report(cause); }
-        });
+        resizeQueue.request(cols, rows);
       });
       const refit = () => { if (active && element.clientWidth > 0) fit.fit(); };
       const observer = new ResizeObserver(refit);

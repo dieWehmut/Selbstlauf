@@ -286,13 +286,19 @@ async function removeSelectedAgent() {
 
 watch(catalog, (value) => {
   if (!value) return;
-  if (!launchCwd.value) launchCwd.value = value.defaultCwd;
   if (!value.tools.some((tool) => tool.id === launchTool.value)) {
     launchTool.value = value.tools.find((tool) => tool.available && tool.launchable !== false)?.id ?? "shell";
   }
 }, { immediate: true });
 let draftHost = "";
-watch(connected, (host) => {
+let launchCwdHost = "";
+let launchCwdEdited = false;
+function onLaunchCwdInput() {
+  launchCwdEdited = true;
+}
+// Catalog snapshots can arrive before the active computer is published, so
+// resolve host switches and defaults from both refs instead of separate watchers.
+watch([catalog, connected], ([value, host]) => {
   if (!host) return;
   if (draftHost && host !== draftHost) {
     launchCwd.value = "";
@@ -301,7 +307,14 @@ watch(connected, (host) => {
     terminalInput.value = "";
   }
   draftHost = host;
-});
+  if (host !== launchCwdHost) {
+    launchCwdHost = host;
+    launchCwdEdited = false;
+  }
+  // Reconnects and heartbeats refresh an untouched server default while a
+  // directory typed for this computer is kept until the user switches device.
+  if (value && !launchCwdEdited) launchCwd.value = value.defaultCwd;
+}, { immediate: true });
 watch(() => selectedAgent.value?.id, () => { terminalInput.value = ""; });
 watch(() => selectedSession.value?.id, () => { prompt.value = ""; });
 watch([selectedAgent, selectedSession], ([agent, session]) => {
@@ -493,7 +506,7 @@ onUnmounted(() => {
           <span v-if="selectedLaunchTool" class="agent-label"><SessionToolIcon :tool="selectedLaunchTool.id" />{{ selectedLaunchTool.label }}</span>
           <AgentInstallationDetails v-if="selectedLaunchTool && selectedLaunchTool.id !== 'shell'" :tool="selectedLaunchTool" />
           <template v-if="!guidedLaunch">
-            <label>电脑工作目录<input v-model="launchCwd" placeholder="C:\project 或 /home/user/project" /></label>
+            <label>电脑工作目录<input v-model="launchCwd" @input="onLaunchCwdInput" placeholder="C:\project 或 /home/user/project" /></label>
             <label>窗口名称（可选）<input v-model="launchTitle" placeholder="新任务" /></label>
             <p v-if="selectedLaunchTool && !selectedLaunchTool.available" class="hint">{{ missingCommandHint(selectedLaunchTool) }}<code v-if="selectedLaunchTool.installCommand">{{ selectedLaunchTool.installCommand }}</code></p>
             <button class="primary-button full-width" type="submit" :disabled="busy || !controlsAvailable || !canLaunch"><AppIcon name="play" />启动</button>
