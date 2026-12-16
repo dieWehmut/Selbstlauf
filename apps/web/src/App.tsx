@@ -824,7 +824,7 @@ function ToolMark({ tool }: { tool: SessionView['tool'] }) {
 
 interface SessionActionsProps {
   session: SessionView;
-  busy: string | null;
+  busy: ReadonlySet<string>;
   onPause: (session: SessionView) => void;
   onInject: (session: SessionView) => void;
   onFocus: (session: SessionView) => void;
@@ -835,7 +835,7 @@ interface SessionActionsProps {
 
 function SessionActions({ session, busy, onPause, onInject, onFocus, allowReveal = true, onOpenTerminal }: SessionActionsProps) {
   const { t, locale } = useI18n();
-  const waiting = busy === session.id;
+  const waiting = busy.has(session.id);
   return (
     <div className="row-actions">
       <button
@@ -908,7 +908,7 @@ function HostCell({ session }: { session: SessionView }) {
 function ProcessTable(props: {
   sessions: SessionView[];
   config: WatchdogConfig;
-  busy: string | null;
+  busy: ReadonlySet<string>;
   onPause: (session: SessionView) => void;
   onInject: (session: SessionView) => void;
   onFocus: (session: SessionView) => void;
@@ -987,7 +987,7 @@ function ProcessTable(props: {
 function ProcessDetail(props: {
   readonly session: SessionView | null;
   readonly config: WatchdogConfig;
-  readonly busy: string | null;
+  readonly busy: ReadonlySet<string>;
   readonly sessions: readonly SessionView[];
   readonly onBack: () => void;
   readonly onSelect: (session: SessionView) => void;
@@ -1058,7 +1058,7 @@ function ProcessDetail(props: {
       <SessionWindowPreview
         session={session}
         onOpenWindow={props.onFocus}
-        busy={props.busy === session.id}
+        busy={props.busy.has(session.id)}
         {...(props.requestPreview === undefined ? {} : { requestPreview: props.requestPreview })}
       />
 
@@ -1069,7 +1069,7 @@ function ProcessDetail(props: {
         session={session}
         canSend={canInject(session)}
         blockedReason={injectRefusal(session)}
-        busy={props.busy === session.id}
+        busy={props.busy.has(session.id)}
         {...(props.onSendPrompt === undefined ? {} : { onSend: props.onSendPrompt })}
       />
 
@@ -2151,6 +2151,25 @@ function TitleBar(props: {
     menusRef.current?.querySelectorAll<HTMLButtonElement>('.titlebar__menu-button')[MENU_LABELS.indexOf(label)];
   const enabledItems = () =>
     Array.from(menusRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled') ?? []);
+  /**
+   * Whether focus currently sits inside the open dropdown.
+   *
+   * Pointer presses never move focus into the menu because mousedown is
+   * prevented, so this is true only when the keyboard put focus there — the
+   * case where unmounting the menu would drop focus through to <body>.
+   */
+  const dropdownHasFocus = () => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && active.closest('.titlebar__dropdown') !== null;
+  };
+  /**
+   * Close the menu, handing focus back to its trigger only when the dropdown
+   * currently owns it. A mouse click keeps focus where the person left it.
+   */
+  const closeMenu = (label: MenuLabel) => {
+    if (dropdownHasFocus()) trigger(label)?.focus({ preventScroll: true });
+    setOpenMenu(null);
+  };
 
   useLayoutEffect(() => {
     if (openMenu === null || !pendingFocus.current) return;
@@ -2255,7 +2274,10 @@ function TitleBar(props: {
                 aria-haspopup="menu"
                 aria-expanded={openMenu === label}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setOpenMenu((current) => (current === label ? null : label))}
+                onClick={() => {
+                  if (openMenu === label) closeMenu(label);
+                  else setOpenMenu(label);
+                }}
               >
                 {t(label)}
               </button>
@@ -2280,7 +2302,7 @@ function TitleBar(props: {
                         title={needsBridge ? t("仅在桌面应用中可用") : undefined}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
-                          setOpenMenu(null);
+                          closeMenu(label);
                           props.onAction(entry);
                         }}
                       >
@@ -2463,6 +2485,8 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
   const auditReadSequence = useRef(0);
   const auditStreamSequence = useRef(0);
   const auditStreamEvents = useRef(new Map<string, { event: AuditEvent; sequence: number }>());
+  // Tickets for whole-service snapshots, so only the newest `refresh()` may apply.
+  const refreshSequence = useRef(0);
   const [connected, setConnected] = useState(false);
   /**
    * Whether the console is connected to a service this build can talk to.
@@ -2473,7 +2497,26 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
    * The demo shows sample data on purpose; saying it is connected is not part of that.
    */
   const live = connected && !staticDemo;
-  const [busy, setBusy] = useState<string | null>(null);
+  /**
+   * Sessions with an action in flight.
+   *
+   * A single busy id let two concurrent actions unlock each other: whichever
+   * finished first cleared the id of the other as well. Each action now holds
+   * its own session key and only that key is released when it finishes.
+   */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const beginBusy = (key: string) => setBusy((current) => {
+    if (current.has(key)) return current;
+    const next = new Set(current);
+    next.add(key);
+    return next;
+  });
+  const endBusy = (key: string) => setBusy((current) => {
+    if (!current.has(key)) return current;
+    const next = new Set(current);
+    next.delete(key);
+    return next;
+  });
   const [saving, setSaving] = useState(false);
   /**
    * The notice strip's message and its tone.
@@ -2608,13 +2651,13 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
   const openSessionTerminal = typeof bridge?.shell?.openTerminal === 'function'
     ? async (session: SessionView) => {
       if (!allowReveal || !session.alive) return;
-      setBusy(session.id);
+      beginBusy(session.id);
       try {
         const result = await bridge.shell!.openTerminal!(session.id);
         if (!result.ok) throw new Error(result.reason ?? '终端无法打开');
         setNotice(result.terminal ? message('已打开终端：{terminal}', { terminal: result.terminal }) : '已打开终端');
       } catch (error) { setNotice(error instanceof Error ? error.message : String(error), 'error'); }
-      finally { setBusy(null); }
+      finally { endBusy(session.id); }
     } : undefined;
 
   /**
@@ -2921,6 +2964,8 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
   }, [sidebarOpen]);
 
   const refresh = async () => {
+    // A snapshot that finishes after a newer one must not overwrite newer state.
+    const refreshId = ++refreshSequence.current;
     const configRead = ++configReadSequence.current;
     const configWrite = configWriteSequence.current;
     const profileRead = ++profileReadSequence.current;
@@ -2948,6 +2993,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
         api.claudeHook(),
         api.codexProfiles(),
       ]);
+      if (refreshId !== refreshSequence.current) return;
       setHealth(nextHealth);
       if (configRead === configReadSequence.current && configWrite === configWriteSequence.current) setConfig(mergeConfig(nextConfig));
       setSessions(nextSessions);
@@ -2956,7 +3002,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
       if (profileRead === profileReadSequence.current && profileWrite === profileWriteSequence.current) setCodexProfiles(nextCodexProfiles);
       setConnected(true);
     } catch {
-      setConnected(false);
+      if (refreshId === refreshSequence.current) setConnected(false);
     }
   };
 
@@ -2994,11 +3040,11 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
       void refresh();
       void loadEnvironment();
     }, 10_000);
-    return () => { active = false; ++auditReadSequence.current; auditStreamEvents.current.clear(); unsubscribe(); window.clearInterval(timer); };
+    return () => { active = false; ++refreshSequence.current; ++auditReadSequence.current; auditStreamEvents.current.clear(); unsubscribe(); window.clearInterval(timer); };
   }, [api, staticDemo]);
 
   const mutateSession = async (session: SessionView, action: 'pause' | 'inject', prompt?: string): Promise<{ readonly dryRun: boolean }> => {
-    setBusy(session.id); setNotice(null);
+    beginBusy(session.id); setNotice(null);
     let outcome: { readonly dryRun: boolean } = { dryRun: false };
     try {
       // A supplied prompt goes through the same transport as the one-click action; the service
@@ -3021,7 +3067,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
       // send succeeded just because the notice was set.
       if (prompt !== undefined) throw error;
       return outcome;
-    } finally { setBusy(null); }
+    } finally { endBusy(session.id); }
   };
 
   const focusSession = async (session: SessionView) => {
@@ -3031,7 +3077,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
       setNotice('“打开运行位置”已在 电脑操控 中被关闭');
       return;
     }
-    setBusy(session.id); setNotice(null);
+    beginBusy(session.id); setNotice(null);
     try {
       const result = await api.focus(session.id);
       setNotice(result.focused
@@ -3039,7 +3085,7 @@ export default function App({ api: suppliedApi, agentsApi: suppliedAgentsApi }: 
         : message('已置顶 {host}（系统未授予前台焦点）', { host: session.host?.label ?? t('运行位置') }));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '无法打开运行位置', 'error');
-    } finally { setBusy(null); }
+    } finally { endBusy(session.id); }
   };
 
   /**

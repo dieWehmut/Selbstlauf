@@ -752,6 +752,38 @@ describe('agent navigation with unavailable browser storage', () => {
     expect(screen.queryByText('obsolete-history')).not.toBeInTheDocument();
   });
 
+  it('applies only the newest refresh snapshot when an older response arrives late', async () => {
+    const fake = api();
+    const [template] = await fake.sessions();
+    const snapshot = (id: string, rootPid: number): SessionView => ({
+      ...template!, id, rootPid, conversationId: `conversation-${id}`, pendingPrompt: `prompt-${id}`,
+    });
+    const older = deferred<SessionView[]>();
+    const newest = deferred<SessionView[]>();
+    let calls = 0;
+    fake.sessions = vi.fn((): Promise<SessionView[]> => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve([snapshot('initial', 910)]);
+      if (calls === 2) return older.promise;
+      return newest.promise;
+    });
+    render(<App api={fake} />);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '暂停 PID 910' }).length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(fake.sessions).toHaveBeenCalledTimes(3));
+
+    await act(async () => { newest.resolve([snapshot('newest', 920)]); await newest.promise; });
+    expect(await screen.findAllByRole('button', { name: '暂停 PID 920' })).not.toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: '暂停 PID 910' })).toHaveLength(0);
+
+    // The older snapshot resolves last; it must not replace the newer one.
+    await act(async () => { older.resolve([snapshot('stale', 930)]); await older.promise; });
+    expect(screen.queryAllByRole('button', { name: '暂停 PID 930' })).toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: '暂停 PID 920' }).length).toBeGreaterThan(0);
+  });
+
   it('a failed history read keeps SSE events and monitoring usable, and a later read recovers', async () => {
     const fake = api();
     fake.audit = vi.fn().mockRejectedValueOnce(new Error('history unavailable')).mockResolvedValueOnce([
@@ -1272,6 +1304,35 @@ describe('watchdog dashboard', () => {
     await waitFor(() => expect(fake.inject).toHaveBeenCalledWith('goal'));
     fireEvent.click(screen.getAllByRole('button', { name: '暂停 PID 10' })[0]);
     await waitFor(() => expect(fake.pause).toHaveBeenCalledWith('goal'));
+  });
+
+  it('keeps each concurrently busy session locked until its own action finishes', async () => {
+    const fake = api();
+    const pending = new Map<string, ReturnType<typeof deferred<void>>>();
+    fake.pause = vi.fn((id: string) => {
+      const gate = deferred<void>();
+      pending.set(id, gate);
+      return gate.promise;
+    });
+    render(<App api={fake} />);
+
+    fireEvent.click((await screen.findAllByRole('button', { name: '暂停 PID 10' }))[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '暂停 PID 11' })[0]);
+    await waitFor(() => expect(fake.pause).toHaveBeenCalledTimes(2));
+    for (const button of screen.getAllByRole('button', { name: '暂停 PID 10' })) expect(button).toBeDisabled();
+    for (const button of screen.getAllByRole('button', { name: '暂停 PID 11' })) expect(button).toBeDisabled();
+
+    // Finishing one action releases only its own session.
+    const goalGate = pending.get('goal')!;
+    await act(async () => { goalGate.resolve(); await goalGate.promise; });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '暂停 PID 10' })[0]).toBeEnabled());
+    for (const button of screen.getAllByRole('button', { name: '暂停 PID 11' })) expect(button).toBeDisabled();
+    for (const button of screen.getAllByRole('button', { name: '立即续写 PID 11' })) expect(button).toBeDisabled();
+
+    // The second session stays locked until its own action finishes.
+    const normalGate = pending.get('normal')!;
+    await act(async () => { normalGate.resolve(); await normalGate.promise; });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '暂停 PID 11' })[0]).toBeEnabled());
   });
 
   /**
@@ -2077,6 +2138,48 @@ describe('window title bar', () => {
     // A press outside the dropdown dismisses it.
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('returns focus to the trigger after keyboard selection and after Escape', () => {
+    render(<App api={api()} />);
+    const trigger = within(titlebar()).getByRole('button', { name: '文件' });
+
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const item = within(screen.getByRole('menu', { name: '文件' })).getByRole('menuitem', { name: '返回应用' });
+    expect(item).toHaveFocus();
+
+    // Enter/Space in a browser click the focused item; closing unmounts it, so
+    // focus must go back to the trigger rather than falling through to <body>.
+    fireEvent.click(item);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger).toHaveFocus();
+
+    // Escape cancels the menu and also restores the trigger.
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(within(screen.getByRole('menu', { name: '文件' })).getByRole('menuitem', { name: '返回应用' })).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('leaves focus outside the menu when an item is chosen with the mouse', async () => {
+    render(<App api={api()} />);
+    openSettings();
+    expect(await screen.findByRole('heading', { name: 'Watchdog 设置' })).toBeInTheDocument();
+    const refresh = screen.getByRole('button', { name: '刷新' });
+    refresh.focus();
+    const trigger = within(titlebar()).getByRole('button', { name: '文件' });
+
+    fireEvent.mouseDown(trigger);
+    fireEvent.click(trigger);
+    const item = within(screen.getByRole('menu', { name: '文件' })).getByRole('menuitem', { name: '返回应用' });
+    fireEvent.mouseDown(item);
+    fireEvent.click(item);
+
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(await screen.findByRole('heading', { name: '进程监控' })).toBeInTheDocument();
+    expect(refresh).toHaveFocus();
   });
 
   it('walks in-app history with the back and forward arrows', async () => {
