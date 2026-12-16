@@ -197,9 +197,33 @@ if ! PYTHON=$(find_python); then
   exit 1
 fi
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
-CORE="$SCRIPT_DIR/../codex_compact_config.py"
-if [ ! -f "$CORE" ]; then
+# Resolve the checkout core next to this script only when invoked as a file.
+# Piped execution (`curl ... | bash`) has no script directory and must never
+# read `../codex_compact_config.py` from the current working directory or `/`.
+is_direct_script() {
+  case "${0:-}" in
+    ""|sh|dash|bash|ash|ksh|zsh|*/sh|*/dash|*/bash|*/ash|*/ksh|*/zsh) return 1 ;;
+  esac
+  [ -f "$0" ]
+}
+
+SCRIPT_DIR=""
+if is_direct_script; then
+  if ! SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd); then
+    echo "error: could not resolve the directory of '$0'" >&2
+    exit 1
+  fi
+  if [ -z "$SCRIPT_DIR" ]; then
+    echo "error: resolved an empty script directory for '$0'" >&2
+    exit 1
+  fi
+fi
+
+CORE=""
+if [ -n "$SCRIPT_DIR" ]; then
+  CORE="$SCRIPT_DIR/../codex_compact_config.py"
+fi
+if [ -z "$CORE" ] || [ ! -f "$CORE" ]; then
   CORE=$(mktemp "${TMPDIR:-/tmp}/codex-compact-core.XXXXXX")
   trap 'rm -f "$CORE"' EXIT HUP INT TERM
   if ! curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 "$CORE_URL" -o "$CORE"; then

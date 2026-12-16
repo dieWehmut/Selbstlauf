@@ -265,6 +265,21 @@ function Get-AiCliNpmPrefix {
     return [System.IO.Path]::GetFullPath($prefix)
 }
 
+function Test-AiCliGeneratedWrapperFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    try {
+        if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+            return $false
+        }
+        $text = [System.IO.File]::ReadAllText($Path, (New-Object System.Text.UTF8Encoding($false)))
+        return $text.Contains(':: selbstlauf-wrapper-target')
+    }
+    catch {
+        return $false
+    }
+}
+
 function Test-AiCliExistingTargetShim {
     param(
         [Parameter(Mandatory = $true)][string]$Target,
@@ -281,6 +296,9 @@ function Test-AiCliExistingTargetShim {
             return $null
         }
         if (Test-AiCliPathIsWithin -Path $canonicalTarget -Directory $Paths.Bin) {
+            return $null
+        }
+        if (Test-AiCliGeneratedWrapperFile $canonicalTarget) {
             return $null
         }
         if ($RequireCodexShim -and -not (Test-AiCliCodexNpmShimContent -Target $canonicalTarget)) {
@@ -1364,10 +1382,23 @@ function New-AiCliWrapperContent {
     if (-not [string]::Equals([System.IO.Path]::GetExtension($canonicalTarget), '.cmd', [StringComparison]::OrdinalIgnoreCase)) {
         throw "The upstream npm shim must be a .cmd file: '$canonicalTarget'."
     }
+    if (Test-AiCliGeneratedWrapperFile $canonicalTarget) {
+        throw "The upstream shim target is itself a selbstlauf wrapper: '$canonicalTarget'."
+    }
 
     $wrapperDirectory = (Get-AiCliPaths -Tool 'claude').Bin
     if (Test-AiCliPathIsWithin -Path $canonicalTarget -Directory $wrapperDirectory) {
         throw "The upstream shim target must be outside the ai-cli-bypass wrapper directory '$wrapperDirectory'."
+    }
+    $targetBytes = [System.IO.File]::ReadAllBytes($canonicalTarget)
+    $targetText = [System.Text.Encoding]::UTF8.GetString($targetBytes)
+    $defaultTargetText = [System.Text.Encoding]::Default.GetString($targetBytes)
+    foreach ($toolName in @('claude', 'codex', 'opencode')) {
+        $toolBin = (Get-AiCliPaths -Tool $toolName).Bin
+        $wrapperReference = [regex]::Escape($toolBin.TrimEnd('\', '/')) + '[\\/]'
+        if ($targetText -match $wrapperReference -or $defaultTargetText -match $wrapperReference) {
+            throw "The upstream shim target references the ai-cli-bypass wrapper directory '$toolBin'."
+        }
     }
 
     foreach ($argument in $Arguments) {
@@ -1384,7 +1415,7 @@ function New-AiCliWrapperContent {
     $escapedTarget = $canonicalTarget.Replace('%', '%%')
     $injectedArguments = $Arguments -join ' '
     $targetHasNonAscii = @($escapedTarget.ToCharArray() | Where-Object { [int]$_ -gt 127 }).Count -gt 0
-    $lines = @('@echo off', 'setlocal DisableDelayedExpansion')
+    $lines = @('@echo off', ':: selbstlauf-wrapper-target', 'setlocal DisableDelayedExpansion')
     if ($targetHasNonAscii) {
         $lines += @(
             'set "AI_CLI_OLD_CP="',
@@ -1710,6 +1741,9 @@ function Install-AiCliBypass {
         }
         if (Test-AiCliPathIsWithin -Path $canonicalTarget -Directory $paths.Bin) {
             throw 'The upstream npm shim cannot be inside the project wrapper directory.'
+        }
+        if (Test-AiCliGeneratedWrapperFile $canonicalTarget) {
+            throw 'The upstream npm shim must not be a selbstlauf wrapper.'
         }
 
         $wrapperContent = New-AiCliWrapperContent -Target $canonicalTarget -Arguments @($definition.Arguments)

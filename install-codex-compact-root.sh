@@ -9,8 +9,23 @@ set -eu
 # piped in (`curl | sh`, `$0` is "sh") there is no script directory: `dirname`
 # would yield "." and silently pick up whatever sits in the current directory,
 # so that case must download instead.
-if [ -f "$0" ]; then
-  SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
+is_direct_script() {
+  case "${0:-}" in
+    ""|sh|dash|bash|ash|ksh|zsh|*/sh|*/dash|*/bash|*/ash|*/ksh|*/zsh) return 1 ;;
+  esac
+  [ -f "$0" ]
+}
+
+SCRIPT_DIR=""
+if is_direct_script; then
+  if ! SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd); then
+    echo "error: could not resolve the directory of '$0'" >&2
+    exit 1
+  fi
+  if [ -z "$SCRIPT_DIR" ]; then
+    echo "error: resolved an empty script directory for '$0'" >&2
+    exit 1
+  fi
   IMPLEMENTATION="$SCRIPT_DIR/scripts/install/linux/install-codex-compact-root.sh"
   if [ -f "$IMPLEMENTATION" ]; then
     exec /bin/bash "$IMPLEMENTATION" "$@"

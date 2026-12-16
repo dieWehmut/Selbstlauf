@@ -259,6 +259,9 @@ export class WatchdogInstallation {
   }
 
   private startupAction(port: number, dryRun: boolean): string {
+    if (/["\r\n]/.test(this.startScriptPath)) {
+      throw new Error('watchdog start script path cannot contain quotes or newlines');
+    }
     return `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "${this.startScriptPath}" -Port ${port} -NoBuild${dryRun ? ' -DryRun' : ''}`;
   }
 }

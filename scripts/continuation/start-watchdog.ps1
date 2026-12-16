@@ -5,35 +5,54 @@ param(
     [switch]$NoBuild
 )
 
+Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+
+function ConvertTo-QuotedArgument {
+    param([AllowEmptyString()][string]$Value)
+
+    if ($Value.Length -eq 0) { return '""' }
+    $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
+}
+
+if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    throw 'cannot determine the watchdog script directory'
+}
+$scriptRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot '..\..'))
 # The repository keeps the compiled service in apps/cli/dist; the packaged
 # desktop app ships the same tree as resources/service-dist next to this script.
 $packageRoot = Join-Path $repoRoot 'apps\cli'
-$launcher = Join-Path $PSScriptRoot 'launch-watchdog.mjs'
+$launcher = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot 'launch-watchdog.mjs'))
+if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+    throw "watchdog launcher not found: $launcher"
+}
 $stateRoot = Join-Path $env:LOCALAPPDATA 'ai-cli-bypass\continuation'
 $pidFile = Join-Path $stateRoot 'watchdog.pid.json'
 $logFile = Join-Path $stateRoot 'watchdog.log'
 $errorLogFile = Join-Path $stateRoot 'watchdog-error.log'
 $launcherPidFile = Join-Path $stateRoot 'watchdog.launch.pid'
 $serviceEntryCandidates = @(
-    (Join-Path $packageRoot 'dist\src\index.js'),
-    (Join-Path $repoRoot 'service-dist\src\index.js')
+    [System.IO.Path]::GetFullPath((Join-Path $packageRoot 'dist\src\index.js')),
+    [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'service-dist\src\index.js'))
 )
 
 New-Item -ItemType Directory -Path $stateRoot -Force | Out-Null
 
-$entryPoint = $serviceEntryCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$entryPoint = $serviceEntryCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 if ($null -eq $entryPoint -and -not $NoBuild -and (Test-Path -LiteralPath $packageRoot)) {
     # Only a repository checkout can build the entry point; a packaged install
     # ships it, so a missing dist there instead fails with the paths it probed.
     & npm --prefix $repoRoot --workspace apps/cli run build
     if ($LASTEXITCODE -ne 0) { throw "watchdog build failed with exit code $LASTEXITCODE" }
-    $entryPoint = $serviceEntryCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    $entryPoint = $serviceEntryCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
 if ($null -eq $entryPoint) {
     throw "watchdog entry point not found: $($serviceEntryCandidates -join '; ')"
 }
+$entryPoint = [System.IO.Path]::GetFullPath([string]$entryPoint)
 
 if (Test-Path -LiteralPath $pidFile) {
     try {
@@ -49,6 +68,16 @@ if (Test-Path -LiteralPath $pidFile) {
     }
 }
 
+$nodeCommand = @(Get-Command 'node.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+if ($nodeCommand.Count -eq 0) {
+    throw 'node.exe was not found on PATH.'
+}
+$nodePath = if (-not [string]::IsNullOrWhiteSpace([string]$nodeCommand[0].Source)) { [string]$nodeCommand[0].Source } else { [string]$nodeCommand[0].Path }
+if ([string]::IsNullOrWhiteSpace($nodePath) -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf)) {
+    throw 'node.exe resolved to an invalid application path.'
+}
+$nodePath = [System.IO.Path]::GetFullPath($nodePath)
+
 $launcherArguments = @(
     $launcher,
     '--entry', $entryPoint,
@@ -62,8 +91,8 @@ if ($DryRun) {
     $launcherArguments += '--dry-run'
 }
 Remove-Item -LiteralPath $launcherPidFile -Force -ErrorAction SilentlyContinue
-$quotedLauncherArguments = $launcherArguments | ForEach-Object { '"' + ([string]$_).Replace('"', '\"') + '"' }
-Start-Process -FilePath 'node.exe' -ArgumentList $quotedLauncherArguments -WorkingDirectory $repoRoot -WindowStyle Hidden
+$launcherArgumentLine = (@($launcherArguments | ForEach-Object { ConvertTo-QuotedArgument ([string]$_) }) -join ' ')
+Start-Process -FilePath $nodePath -ArgumentList $launcherArgumentLine -WorkingDirectory $repoRoot -WindowStyle Hidden
 $deadline = [DateTime]::UtcNow.AddSeconds(5)
 while (-not (Test-Path -LiteralPath $launcherPidFile) -and [DateTime]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 50

@@ -9,8 +9,15 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $LASTEXITCODE = 0
-$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$startScript = Join-Path $PSScriptRoot 'start-watchdog.ps1'
+if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    throw 'cannot determine the watchdog script directory'
+}
+$scriptRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot '..\..'))
+$startScript = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot 'start-watchdog.ps1'))
+if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
+    throw "watchdog start script not found: $startScript"
+}
 $stateRoot = Join-Path $env:LOCALAPPDATA 'ai-cli-bypass\continuation'
 $pidFile = Join-Path $stateRoot 'watchdog.pid.json'
 $manifestPath = Join-Path $stateRoot 'install-manifest.json'
@@ -18,7 +25,7 @@ $taskName = 'Selbstlauf Continuation Watchdog'
 # schtasks.exe denies "/SC ONLOGON" to a non-elevated account, so the per-user
 # logon task goes through the sibling helper, which uses the ScheduledTasks
 # cmdlets. WATCHDOG_SCHTASKS_PATH still overrides both for tests.
-$startupHelper = Join-Path $PSScriptRoot 'startup-task.ps1'
+$startupHelper = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot 'startup-task.ps1'))
 if (-not [string]::IsNullOrWhiteSpace($env:WATCHDOG_SCHTASKS_PATH)) {
     $taskTool = @($env:WATCHDOG_SCHTASKS_PATH)
 }
@@ -38,7 +45,22 @@ function Invoke-TaskTool {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $null = & $taskTool[0] @($taskTool | Select-Object -Skip 1) @Arguments 2>&1
+        $toolPath = [string]$taskTool[0]
+        $toolArguments = @($taskTool | Select-Object -Skip 1) + @($Arguments)
+        $isNativeTool = $toolPath -notmatch '\.(?:cmd|bat|ps1)$'
+        $nativeArguments = @()
+        for ($index = 0; $index -lt $toolArguments.Count; $index++) {
+            $value = [string]$toolArguments[$index]
+            if ($isNativeTool -and $index -gt 0 -and ([string]$toolArguments[$index - 1] -ieq '/TR')) {
+                # Windows PowerShell 5.1 does not escape embedded double quotes
+                # when composing a native command line. Escape them so a task
+                # action for a path with spaces/apostrophes reaches the tool and
+                # the scheduled task points at the exact script path.
+                $value = $value.Replace('"', '\"')
+            }
+            $nativeArguments += $value
+        }
+        $null = & $toolPath @nativeArguments 2>&1
         return $LASTEXITCODE
     }
     finally {
@@ -72,7 +94,8 @@ if ($Startup) {
         throw "refusing to replace unowned scheduled task '$taskName'"
     }
 
-    $taskAction = "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$startScript`" -Port $Port -NoBuild"
+    $portText = $Port.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    $taskAction = 'powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $startScript + '" -Port ' + $portText + ' -NoBuild'
     if ($DryRun) { $taskAction += ' -DryRun' }
     $createExitCode = Invoke-TaskTool /Create /TN $taskName /SC ONLOGON /RL LIMITED /TR $taskAction /F
     if ($createExitCode -ne 0) { throw "scheduled task registration failed with exit code $createExitCode" }

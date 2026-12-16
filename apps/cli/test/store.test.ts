@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { defaultConfig } from '../src/domain/config.js';
 import { ConfigStore } from '../src/store/config-store.js';
 import { AuditStore, redactAuditEvent } from '../src/store/audit-store.js';
@@ -179,6 +179,41 @@ test('startup task action resolves the script beside the module', async () => {
   await installation.installStartup({ port: 49_002 });
   const action = calls[0] ?? '';
   assert.match(action, /-File ".*start-watchdog\.ps1" -Port 49002 -NoBuild$/);
+});
+
+test('startup task action preserves exact paths with spaces and apostrophes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'watchdog-startup-quoted-'));
+  const script = join(root, "O'Brien space", 'start-watchdog.ps1');
+  await mkdir(dirname(script), { recursive: true });
+  await writeFile(script, '# fixture\n', 'utf8');
+  const stateDirectory = join(root, 'ai-cli-bypass', 'continuation');
+  const calls: string[] = [];
+  const scheduler: StartupTaskScheduler = {
+    query: async () => false,
+    create: async (_name, action) => { calls.push(action); },
+    remove: async () => undefined,
+  };
+  const installation = new WatchdogInstallation({
+    stateDirectory,
+    repositoryRoot: root,
+    startScriptPath: script,
+    platform: 'win32',
+    scheduler,
+  });
+  await installation.installStartup({ port: 49_003 });
+  const action = calls[0] ?? '';
+  assert.ok(action.includes(`-File "${script}"`), action);
+  assert.ok(action.endsWith('-Port 49003 -NoBuild'), action);
+  await assert.rejects(
+    () => new WatchdogInstallation({
+      stateDirectory,
+      repositoryRoot: root,
+      startScriptPath: join(root, 'invalid"script.ps1'),
+      platform: 'win32',
+      scheduler,
+    }).installStartup({ port: 49_004 }),
+    /quotes or newlines/,
+  );
 });
 
 test('a packaged layout resolves service-dist resources next to the module', async () => {

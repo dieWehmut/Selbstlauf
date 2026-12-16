@@ -353,6 +353,7 @@ function Invoke-CmdFile {
 function Test-PowerShellSyntax {
     $paths = @($script:CorePath)
     $paths += @($script:EntryPoints | ForEach-Object { Join-Path $script:RepositoryRoot $_ })
+    $paths += @(Get-ChildItem -LiteralPath (Join-Path $script:RepositoryRoot 'scripts\continuation') -Filter '*.ps1' -File | ForEach-Object { $_.FullName })
 
     foreach ($path in $paths) {
         Assert-True (Test-Path -LiteralPath $path -PathType Leaf) "Missing production PowerShell file: $path"
@@ -491,10 +492,32 @@ function Test-PathCharactersAndWrapperValidation {
         $junctionTarget = Join-Path $junction 'aliased.cmd'
         Write-TestText -Path (Join-Path $paths.Bin 'aliased.cmd') -Text "@exit /b 0`r`n"
         Assert-Throws { New-AiCliWrapperContent -Target $junctionTarget -Arguments @('--flag') } 'Junction aliases into the wrapper directory must fail.' '*wrapper directory*'
+
+        $wrapperMarker = ':: selbstlauf-wrapper-target'
+        Assert-True ($wrapperText.Contains($wrapperMarker)) 'Generated wrapper is missing its self-target marker.'
+        $externalWrapper = Join-Path $context.Root 'other-wrapper.cmd'
+        Write-TestText -Path $externalWrapper -Text ("@echo off`r`n" + $wrapperMarker + "`r`n")
+        Assert-Throws { New-AiCliWrapperContent -Target $externalWrapper -Arguments @('--flag') } 'Generated wrapper copies must not be accepted as upstream targets.' '*wrapper*'
+        $loopTarget = Join-Path $context.Root 'loop-target.cmd'
+        Write-TestText -Path $loopTarget -Text ("@echo off`r`n`"" + (Join-Path $paths.Bin 'claude.cmd') + "`" --flag %*`r`n") -Encoding (New-Object System.Text.UTF8Encoding($false))
+        Assert-Throws { New-AiCliWrapperContent -Target $loopTarget -Arguments @('--flag') } 'Targets referencing the wrapper directory must fail.' '*wrapper directory*'
     }
     finally {
         Remove-TestContext $context
     }
+}
+
+function Test-WatchdogScriptQuoting {
+    $continuation = Join-Path $script:RepositoryRoot 'scripts\continuation'
+    $startSource = [System.IO.File]::ReadAllText((Join-Path $continuation 'start-watchdog.ps1'), (New-Object System.Text.UTF8Encoding($false)))
+    $installSource = [System.IO.File]::ReadAllText((Join-Path $continuation 'install-watchdog.ps1'), (New-Object System.Text.UTF8Encoding($false)))
+
+    Assert-True ($startSource.Contains('ConvertTo-QuotedArgument')) 'start-watchdog does not quote launch arguments safely.'
+    Assert-True ($startSource.Contains('Get-Command ''node.exe''')) 'start-watchdog does not resolve the exact node executable.'
+    Assert-True ($startSource.Contains('Start-Process -FilePath $nodePath -ArgumentList $launcherArgumentLine')) 'start-watchdog does not launch the resolved node path with quoted arguments.'
+    Assert-True ($installSource.Contains('$isNativeTool')) 'install-watchdog does not distinguish native task tools from batch shims.'
+    Assert-True ($installSource.Contains('$taskAction = ''powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "'' + $startScript + ''" -Port '' + $portText + '' -NoBuild''')) 'install-watchdog does not build the task action with the exact quoted start script path.'
+    Assert-True ($installSource.Contains('[System.IO.Path]::GetFullPath((Join-Path $scriptRoot ''start-watchdog.ps1''))')) 'install-watchdog does not resolve the exact start script path.'
 }
 
 function Test-CodexFullAccessConfig {
@@ -1759,6 +1782,7 @@ Invoke-Test 'tool definitions are exact' { Test-ToolDefinitions }
 Invoke-Test 'installs all tool wrappers' { Test-AllToolInstalls }
 Invoke-Test 'wrapper preserves arguments and exit code' { Test-WrapperForwarding }
 Invoke-Test 'paths and wrapper target validation are safe' { Test-PathCharactersAndWrapperValidation }
+Invoke-Test 'watchdog scripts quote exact paths' { Test-WatchdogScriptQuoting }
 Invoke-Test 'Codex persists Full Access settings' { Test-CodexFullAccessConfig }
 Invoke-Test 'Codex ignores comment-only triple delimiters' { Test-CodexCommentDelimiterConfigSafety }
 Invoke-Test 'Codex removes a config it created' { Test-CodexAbsentConfigIsRemoved }
