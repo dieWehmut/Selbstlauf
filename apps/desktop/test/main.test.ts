@@ -1373,3 +1373,63 @@ test('refuses a recorded service whose health JSON replays the identity with ano
     await rm(localAppData, { recursive: true, force: true });
   }
 });
+
+test('resolves a healthy legacy tokenless watchdog while its recorded PID is alive', async () => {
+  const localAppData = await mkdtemp(join(tmpdir(), 'desktop-legacy-target-'));
+  const stateDirectory = join(localAppData, 'ai-cli-bypass', 'continuation');
+  let origin = '';
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({
+        ok: true,
+        running: true,
+        watchdogRunning: true,
+        dryRun: false,
+        loopbackOnly: true,
+        startedAtMs: 1_700_000_000_000,
+        lastPollAtMs: null,
+        nowMs: 1_700_001_000,
+        url: origin,
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve_) => server.listen(0, '127.0.0.1', resolve_));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  origin = `http://127.0.0.1:${address.port}`;
+  await mkdir(stateDirectory, { recursive: true });
+  try {
+    await writeFile(join(stateDirectory, 'watchdog.pid.json'), JSON.stringify({
+      pid: process.pid,
+      port: String(address.port),
+      entryPath: 'X',
+    }), 'utf8');
+    const target = await resolveDesktopTarget(
+      { LOCALAPPDATA: localAppData } as NodeJS.ProcessEnv,
+      { timeoutMs: 300, intervalMs: 25 },
+    );
+    assert.equal(target.kind, 'service');
+    assert.equal(target.pid, process.pid);
+    assert.equal(target.url, origin);
+
+    // Without the recorded PID the tokenless record cannot prove the listener belongs to it.
+    await writeFile(join(stateDirectory, 'watchdog.pid.json'), JSON.stringify({
+      pid: 2147483647,
+      port: String(address.port),
+      entryPath: 'X',
+    }), 'utf8');
+    const dead = await resolveDesktopTarget(
+      { LOCALAPPDATA: localAppData } as NodeJS.ProcessEnv,
+      { timeoutMs: 200, intervalMs: 25 },
+    );
+    assert.equal(dead.kind, 'placeholder');
+    assert.equal(dead.pid, null);
+  } finally {
+    await new Promise<void>((resolve_) => server.close(() => resolve_()));
+    await rm(localAppData, { recursive: true, force: true });
+  }
+});

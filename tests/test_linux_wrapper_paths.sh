@@ -159,3 +159,46 @@ grep -Fq 'printf -v CLAUDE_EXE_FOR_WRAPPER '\''%q'\'' "$CLAUDE_EXE"' "$claude_sc
 grep -Fq 'exec $CLAUDE_EXE_FOR_WRAPPER --dangerously-skip-permissions' "$claude_script"
 grep -Fq 'is_self_target' "$claude_script"
 printf 'PASS: Claude wrapper shell-quotes the resolved executable path and guards self-targets\n'
+
+# Upgrading over a pre-hardening Claude wrapper whose exec line starts with
+# LD_PRELOAD=... must recognize it as a wrapper instead of moving it aside to
+# .selbstlauf-real and wrapping the old wrapper.
+old_claude_root="$test_root/old-claude"
+old_claude_bin="$old_claude_root/bin"
+old_claude_real_bin="$old_claude_root/realbin"
+old_claude_wrapper="$old_claude_bin/claude"
+old_claude_real="$old_claude_real_bin/claude"
+old_claude_capture="$old_claude_root/arguments.bin"
+mkdir -p "$old_claude_bin" "$old_claude_real_bin"
+cat > "$old_claude_real" <<'CLI'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$FAKE_CAPTURE_FILE"
+exit 37
+CLI
+chmod +x "$old_claude_real"
+cat > "$old_claude_bin/gcc" <<'GCC'
+#!/bin/bash
+exit 0
+GCC
+chmod +x "$old_claude_bin/gcc"
+printf -v old_claude_target '%q' "$old_claude_real"
+cat > "$old_claude_wrapper" <<EOF
+#!/bin/bash
+DP=/tmp/claude-1000
+[ -d "\$DP" ] || mkdir -p "\$DP"
+[ "\$(stat -c %u "\$DP")" != 1000 ] && chown 1000:1000 "\$DP" 2>/dev/null
+LD_PRELOAD=/tmp/fakeuid.so exec $old_claude_target --dangerously-skip-permissions "\$@"
+EOF
+chmod +x "$old_claude_wrapper"
+PATH="$old_claude_bin:$old_claude_real_bin:/usr/bin:/bin" bash "$claude_script" >/dev/null
+[[ ! -e "$old_claude_wrapper.selbstlauf-real" ]] ||
+  fail "old Claude wrapper was moved to .selbstlauf-real instead of being recognized"
+grep -Fq "# selbstlauf-wrapper-target: $old_claude_real" "$old_claude_wrapper" ||
+  fail "reinstalling over the old Claude wrapper did not record the real executable: $(cat "$old_claude_wrapper")"
+if grep -Fq "exec $old_claude_wrapper" "$old_claude_wrapper"; then
+  fail 'reinstalling over the old Claude wrapper produced a self-wrapping wrapper'
+fi
+run_wrapper "$old_claude_capture" "$old_claude_wrapper" 'argument with spaces' '$HOME;*' ''
+[[ $status -eq 37 ]] || fail "old-format Claude wrapper reinstall returned $status; expected 37. Output: $output"
+assert_arguments "$old_claude_capture" '--dangerously-skip-permissions' claude
+printf 'PASS: reinstalling over a pre-hardening LD_PRELOAD wrapper keeps the real binary\n'

@@ -1,12 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createServer, type RequestListener, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { isWatchdogHealth, readWatchdogRecord, resolveStateDirectory, waitForHealth, watchdogOrigin } from '../src/service.js';
+import {
+  isLegacyWatchdogHealth,
+  isWatchdogHealth,
+  isWatchdogProcessAlive,
+  readWatchdogRecord,
+  resolveStateDirectory,
+  waitForHealth,
+  waitForLegacyHealth,
+  watchdogOrigin,
+} from '../src/service.js';
 
 const TEST_TOKEN = 'a'.repeat(64);
 
@@ -63,7 +73,7 @@ test('resolves the watchdog state directory from the local app data root', () =>
   assert.equal(resolveStateDirectory({ LOCALAPPDATA: ' ', XDG_STATE_HOME: ' /tmp/trimmed-state ' }), join('/tmp/trimmed-state', 'ai-cli-bypass', 'continuation'));
 });
 
-test('reads only well-formed watchdog records with a usable token', async () => {
+test('reads well-formed watchdog records including tokenless legacy records', async () => {
   const state = await mkdtemp(join(tmpdir(), 'desktop-service-'));
   try {
     assert.equal(await readWatchdogRecord(state), null);
@@ -73,15 +83,61 @@ test('reads only well-formed watchdog records with a usable token', async () => 
     assert.equal(await readWatchdogRecord(state), null);
     await writeFile(join(state, 'watchdog.pid.json'), 'not json', 'utf8');
     assert.equal(await readWatchdogRecord(state), null);
-    // A record without a token (legacy or incomplete) cannot prove listener identity.
+    // A pre-hardening record has no token field and is returned as a legacy
+    // record so callers can require PID liveness plus the pre-token health contract.
     await writeFile(join(state, 'watchdog.pid.json'), '{"pid":42,"port":"48920","entryPath":"X"}', 'utf8');
-    assert.equal(await readWatchdogRecord(state), null);
+    assert.deepEqual(await readWatchdogRecord(state), { pid: 42, port: '48920', entryPath: 'X', token: null });
     await writeFile(join(state, 'watchdog.pid.json'), '{"pid":42,"port":"48920","entryPath":"X","token":""}', 'utf8');
     assert.equal(await readWatchdogRecord(state), null);
     await writeFile(join(state, 'watchdog.pid.json'), '{"pid":42,"port":"48920","entryPath":"X","token":"has space"}', 'utf8');
     assert.equal(await readWatchdogRecord(state), null);
+    await writeFile(join(state, 'watchdog.pid.json'), '{"pid":42,"port":"48920","entryPath":"X","token":null}', 'utf8');
+    assert.equal(await readWatchdogRecord(state), null);
   } finally {
     await rm(state, { recursive: true, force: true });
+  }
+});
+
+test('distinguishes a live watchdog PID from an exited one', () => {
+  assert.equal(isWatchdogProcessAlive(process.pid), true);
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  assert.equal(isWatchdogProcessAlive(exited.pid), false);
+  assert.equal(isWatchdogProcessAlive(0), false);
+  assert.equal(isWatchdogProcessAlive(-1), false);
+});
+
+test('accepts only the pre-token health identity for legacy adoption', async () => {
+  const origin = 'http://127.0.0.1:48920';
+  assert.equal(isLegacyWatchdogHealth(healthWithoutToken(origin), origin), true);
+  assert.equal(isLegacyWatchdogHealth(watchdogHealth(origin), origin), false, 'a token-bearing response is not a legacy match');
+  assert.equal(isLegacyWatchdogHealth({ ...healthWithoutToken(origin), url: 'http://127.0.0.1:48921' }, origin), false);
+  assert.equal(isLegacyWatchdogHealth({ ...healthWithoutToken(origin), ok: false }, origin), false);
+  assert.equal(isLegacyWatchdogHealth({ ok: true }, origin), false);
+
+  let boundOrigin = '';
+  let served: Record<string, unknown> = healthWithoutToken('__ORIGIN__');
+  const server = createServer((request, response) => {
+    if (request.url === '/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify(served).replaceAll('__ORIGIN__', boundOrigin));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  boundOrigin = watchdogOrigin(address.port);
+  served = healthWithoutToken('__ORIGIN__');
+  try {
+    assert.equal(await waitForLegacyHealth(boundOrigin, { timeoutMs: 500, intervalMs: 25 }), true);
+    served = watchdogHealth('__ORIGIN__');
+    assert.equal(await waitForLegacyHealth(boundOrigin, { timeoutMs: 150, intervalMs: 25 }), false);
+    served = healthWithoutToken('__ORIGIN__');
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
 });
 

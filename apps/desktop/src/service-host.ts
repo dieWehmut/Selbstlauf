@@ -17,9 +17,11 @@ export function createDesktopPtyBackend(appRoot: string): DesktopPtyBackend {
 }
 
 import {
+  isWatchdogProcessAlive,
   readWatchdogRecord,
   resolveStateDirectory,
   waitForHealth,
+  waitForLegacyHealth,
   watchdogOrigin,
   type WatchdogRecord,
 } from './service.js';
@@ -106,6 +108,8 @@ export interface StartBundledServiceOptions extends ResolveDistributionOptions {
   readonly port?: number;
   readonly loadServiceModule?: (entry: string) => Promise<WatchdogServiceModule>;
   readonly probeHealth?: (origin: string, token: string) => Promise<boolean>;
+  /** Test seam for the pre-token health probe used when adopting a legacy record. */
+  readonly probeLegacyHealth?: (origin: string) => Promise<boolean>;
   readonly ptyBackend?: DesktopPtyBackend;
 }
 
@@ -132,13 +136,24 @@ export async function startBundledService(
 ): Promise<BundledServiceHost> {
   const environment = options.environment ?? process.env;
   const probeHealth = options.probeHealth ?? ((origin: string, token: string) => waitForHealth(origin, { token }));
+  const probeLegacyHealth = options.probeLegacyHealth ?? (options.probeHealth === undefined
+    ? (origin: string) => waitForLegacyHealth(origin)
+    : async (origin: string) => {
+      // A caller-supplied probe may be a test double for adoption; otherwise
+      // fall back to the real pre-token contract with a bounded wait.
+      if (await options.probeHealth!(origin, '').catch(() => false)) return true;
+      return await waitForLegacyHealth(origin, { timeoutMs: 2_000 });
+    });
   const distribution = resolveBundledDistribution(options);
   assertBundledDistribution(distribution);
 
   const existing = await readExistingRecord(environment);
   if (existing !== null) {
     const origin = watchdogOrigin(existing.port);
-    if (await probeHealth(origin, existing.token)) {
+    const healthy = existing.token === null
+      ? isWatchdogProcessAlive(existing.pid) && await probeLegacyHealth(origin)
+      : await probeHealth(origin, existing.token);
+    if (healthy) {
       return { origin, pid: existing.pid, reused: true, stop: async () => undefined };
     }
     // An idle or starting service can miss a probe. Only the watchdog can

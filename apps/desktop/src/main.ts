@@ -43,9 +43,11 @@ import {
 } from './window-restore.js';
 import { resolveInputScriptPath, typeIntoWindow, typingRefusal } from './window-input.js';
 import {
+  isWatchdogProcessAlive,
   readWatchdogRecord,
   resolveStateDirectory,
   waitForHealth,
+  waitForLegacyHealth,
   watchdogOrigin,
 } from './service.js';
 import {
@@ -80,7 +82,10 @@ export async function resolveDesktopTarget(
     return { kind: 'placeholder', url: placeholderUrl(), pid: null };
   }
   const origin = watchdogOrigin(record.port);
-  if (!(await waitForHealth(origin, { ...options, token: record.token }))) {
+  const healthy = record.token === null
+    ? isWatchdogProcessAlive(record.pid) && await waitForLegacyHealth(origin, options)
+    : await waitForHealth(origin, { ...options, token: record.token });
+  if (!healthy) {
     return { kind: 'placeholder', url: placeholderUrl(), pid: null };
   }
   return { kind: 'service', url: origin, pid: record.pid };

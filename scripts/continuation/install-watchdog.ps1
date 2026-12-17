@@ -36,6 +36,29 @@ else {
     $taskTool = @('schtasks.exe')
 }
 
+function Test-LegacyNativeArgumentEscaping {
+    param([string]$ToolPath)
+
+    # Windows PowerShell 5.1 (and PowerShell 6.0-7.2, which have no
+    # $PSNativeCommandArgumentPassing) do not escape embedded double quotes
+    # when composing a native command line. PowerShell 7.3+ does in Standard
+    # mode, and in the default Windows mode for tools like schtasks.exe;
+    # Windows mode only keeps legacy passing for the shell/batch hosts.
+    if ($PSVersionTable.PSVersion.Major -lt 6) { return $true }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return $true }
+    if ($PSVersionTable.PSVersion -lt [version]'7.3') { return $true }
+    $argumentPassing = Get-Variable -Name 'PSNativeCommandArgumentPassing' -ErrorAction SilentlyContinue
+    if ($null -eq $argumentPassing) { return $false }
+    $mode = [string]$argumentPassing.Value
+    if ($mode -ieq 'Legacy') { return $true }
+    if ($mode -ieq 'Standard') { return $false }
+    if ($mode -ieq 'Windows') {
+        if ($ToolPath -match '(?i)\.(?:bat|cmd|js|vbs|wsf)$') { return $true }
+        return [bool]($ToolPath -match '(?i)(?:^|[\\/])(?:cmd|cscript|find|sqlcmd|wscript)\.exe$')
+    }
+    return $false
+}
+
 function Invoke-TaskTool {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
 
@@ -48,14 +71,14 @@ function Invoke-TaskTool {
         $toolPath = [string]$taskTool[0]
         $toolArguments = @($taskTool | Select-Object -Skip 1) + @($Arguments)
         $isNativeTool = $toolPath -notmatch '\.(?:cmd|bat|ps1)$'
+        $legacyEscaping = $isNativeTool -and (Test-LegacyNativeArgumentEscaping -ToolPath $toolPath)
         $nativeArguments = @()
         for ($index = 0; $index -lt $toolArguments.Count; $index++) {
             $value = [string]$toolArguments[$index]
-            if ($isNativeTool -and $index -gt 0 -and ([string]$toolArguments[$index - 1] -ieq '/TR')) {
-                # Windows PowerShell 5.1 does not escape embedded double quotes
-                # when composing a native command line. Escape them so a task
-                # action for a path with spaces/apostrophes reaches the tool and
-                # the scheduled task points at the exact script path.
+            if ($legacyEscaping -and $index -gt 0 -and ([string]$toolArguments[$index - 1] -ieq '/TR')) {
+                # Only legacy native argument passing needs manual quote
+                # escaping; PowerShell 7.3+ already escapes quotes itself and
+                # would otherwise put a literal \" in the task action.
                 $value = $value.Replace('"', '\"')
             }
             $nativeArguments += $value

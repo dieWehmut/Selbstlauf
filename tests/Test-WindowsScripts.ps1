@@ -516,6 +516,11 @@ function Test-WatchdogScriptQuoting {
     Assert-True ($startSource.Contains('Get-Command ''node.exe''')) 'start-watchdog does not resolve the exact node executable.'
     Assert-True ($startSource.Contains('Start-Process -FilePath $nodePath -ArgumentList $launcherArgumentLine')) 'start-watchdog does not launch the resolved node path with quoted arguments.'
     Assert-True ($installSource.Contains('$isNativeTool')) 'install-watchdog does not distinguish native task tools from batch shims.'
+    Assert-True ($installSource.Contains('Test-LegacyNativeArgumentEscaping')) 'install-watchdog does not detect legacy native argument passing.'
+    Assert-True ($installSource.Contains('$PSVersionTable.PSVersion.Major -lt 6')) 'install-watchdog does not keep Windows PowerShell 5.1 quote escaping.'
+    Assert-True ($installSource.Contains('$PSVersionTable.PSEdition -eq ''Desktop''')) 'install-watchdog does not detect PowerShell Desktop edition.'
+    Assert-True ($installSource.Contains('PSNativeCommandArgumentPassing')) 'install-watchdog ignores PowerShell 7.3+ native argument passing.'
+    Assert-True ($installSource.Contains('$legacyEscaping')) 'install-watchdog does not gate manual quote escaping on legacy passing.'
     Assert-True ($installSource.Contains('$taskAction = ''powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "'' + $startScript + ''" -Port '' + $portText + '' -NoBuild''')) 'install-watchdog does not build the task action with the exact quoted start script path.'
     Assert-True ($installSource.Contains('[System.IO.Path]::GetFullPath((Join-Path $scriptRoot ''start-watchdog.ps1''))')) 'install-watchdog does not resolve the exact start script path.'
 }

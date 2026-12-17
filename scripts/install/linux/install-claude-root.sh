@@ -18,7 +18,7 @@ is_wrapper_file() {
   fi
   if [ "$(head -n 1 "$path" 2>/dev/null)" = '#!/bin/bash' ] &&
      grep -Fq -- "$INJECTED_FLAG \"\$@\"" "$path" 2>/dev/null &&
-     grep -Eq '^exec ' "$path" 2>/dev/null; then
+     grep -Eq '(^|[[:space:]])exec ' "$path" 2>/dev/null; then
     return 0
   fi
   return 1

@@ -6,8 +6,13 @@ export interface WatchdogRecord {
   readonly pid: number;
   readonly port: string;
   readonly entryPath: string;
-  /** Random per-start secret written by the watchdog and echoed on `/api/health`. */
-  readonly token: string;
+  /**
+   * Random per-start secret written by the watchdog and echoed on `/api/health`.
+   * `null` for a legacy pre-token record: it may only be adopted while its
+   * recorded watchdog PID is alive and `/api/health` matches the pre-token
+   * identity contract.
+   */
+  readonly token: string | null;
 }
 
 export function resolveStateDirectory(environment: NodeJS.ProcessEnv = process.env): string {
@@ -36,11 +41,18 @@ export async function readWatchdogRecord(stateDirectory: string): Promise<Watchd
   const record = value as Record<string, unknown>;
   const pid = Number(record.pid);
   const port = String(record.port ?? '');
-  const token = record.token;
+  const rawToken = record.token;
   if (!Number.isInteger(pid) || pid <= 0 || !/^\d{2,5}$/u.test(port)) return null;
-  // A record without a usable token cannot prove who owns the recorded port, so it is ignored.
-  if (typeof token !== 'string' || token.length === 0 || token.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(token)) {
-    return null;
+  // A missing token is a pre-hardening legacy record. It is returned as
+  // `token: null` so callers can try the stricter legacy adoption path rather
+  // than ignoring a live watchdog and colliding with its reserved PID record.
+  let token: string | null = null;
+  if (rawToken !== undefined) {
+    if (typeof rawToken !== 'string' || rawToken.length === 0 || rawToken.length > 256
+      || /[\s\u0000-\u001f\u007f]/u.test(rawToken)) {
+      return null;
+    }
+    token = rawToken;
   }
   return {
     pid,
@@ -48,6 +60,21 @@ export async function readWatchdogRecord(stateDirectory: string): Promise<Watchd
     entryPath: typeof record.entryPath === 'string' ? record.entryPath : '',
     token,
   };
+}
+
+/**
+ * Signal 0 only checks that the recorded PID exists. Permission errors count
+ * as alive; only ESRCH proves the process is gone. A live PID is what makes a
+ * tokenless legacy record safe enough to probe against the pre-token contract.
+ */
+export function isWatchdogProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 export function watchdogOrigin(port: string | number): string {
@@ -79,8 +106,7 @@ export interface WatchdogHealth {
   readonly url: string;
 }
 
-export function isWatchdogHealth(value: unknown, origin: string, token: string): value is WatchdogHealth {
-  if (typeof token !== 'string' || token.length === 0) return false;
+function isWatchdogHealthPayload(value: unknown, origin: string): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const health = value as Record<string, unknown>;
   if (health.ok !== true || health.loopbackOnly !== true) return false;
@@ -91,8 +117,26 @@ export function isWatchdogHealth(value: unknown, origin: string, token: string):
   if (typeof health.nowMs !== 'number' || !Number.isFinite(health.nowMs) || health.nowMs <= 0) return false;
   if (health.lastPollAtMs !== null
     && (typeof health.lastPollAtMs !== 'number' || !Number.isFinite(health.lastPollAtMs))) return false;
-  if (typeof health.token !== 'string' || health.token !== token) return false;
   return health.url === origin;
+}
+
+export function isWatchdogHealth(value: unknown, origin: string, token: string): value is WatchdogHealth {
+  if (typeof token !== 'string' || token.length === 0) return false;
+  if (!isWatchdogHealthPayload(value, origin)) return false;
+  return typeof value.token === 'string' && value.token === token;
+}
+
+/** The `/api/health` shape served by watchdogs released before per-start tokens. */
+export type LegacyWatchdogHealth = Omit<WatchdogHealth, 'token'>;
+
+/**
+ * The pre-token identity contract. A tokenless record cannot authenticate a
+ * token-bearing listener, so legacy health must not contain a `token` field at
+ * all; the caller separately requires the recorded PID to still be alive.
+ */
+export function isLegacyWatchdogHealth(value: unknown, origin: string): value is LegacyWatchdogHealth {
+  if (!isWatchdogHealthPayload(value, origin)) return false;
+  return value.token === undefined;
 }
 
 function hasJsonContentType(response: { readonly headers: { get(name: string): string | null } }): boolean {
@@ -133,13 +177,14 @@ async function readBoundedBody(response: Response, maxBytes: number): Promise<st
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))).toString('utf8');
 }
 
+type WatchdogHealthValidator = (value: unknown, origin: string) => boolean;
+
 async function probeWatchdogHealth(
   origin: string,
-  token: string,
+  validate: WatchdogHealthValidator,
   fetchImpl: typeof fetch,
   timeoutMs: number,
 ): Promise<boolean> {
-  if (token.length === 0) return false;
   try {
     // A stale port held by a hanging listener must not outlive the caller's deadline:
     // abort the request (and its body read) when the per-probe budget expires.
@@ -153,7 +198,7 @@ async function probeWatchdogHealth(
     const text = await readBoundedBody(response, MAX_HEALTH_RESPONSE_BYTES);
     if (text === null) return false;
     const payload = JSON.parse(text) as unknown;
-    return isWatchdogHealth(payload, origin, token);
+    return validate(payload, origin);
   } catch {
     return false;
   }
@@ -167,25 +212,47 @@ export interface WaitForHealthOptions {
   readonly token: string;
 }
 
-export async function waitForHealth(
+export type LegacyWaitForHealthOptions = Omit<WaitForHealthOptions, 'token'>;
+
+async function waitForHealthWith(
   origin: string,
-  options: WaitForHealthOptions,
+  options: LegacyWaitForHealthOptions,
+  validate: WatchdogHealthValidator,
 ): Promise<boolean> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const intervalMs = options.intervalMs ?? 250;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const token = options.token;
-  if (token.length === 0) return false;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) return false;
     const probeTimeoutMs = Math.max(1, Math.min(MAX_HEALTH_PROBE_MS, remainingMs));
-    if (await probeWatchdogHealth(origin, token, fetchImpl, probeTimeoutMs)) return true;
+    if (await probeWatchdogHealth(origin, validate, fetchImpl, probeTimeoutMs)) return true;
     const remainingAfterProbe = deadline - Date.now();
     if (remainingAfterProbe <= 0) return false;
     await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remainingAfterProbe)));
   }
+}
+
+export async function waitForHealth(
+  origin: string,
+  options: WaitForHealthOptions,
+): Promise<boolean> {
+  const token = options.token;
+  if (token.length === 0) return false;
+  return waitForHealthWith(origin, options, (value, target) => isWatchdogHealth(value, target, token));
+}
+
+/**
+ * Wait for a pre-token watchdog's `/api/health`. Only use this after proving
+ * that the tokenless record's PID is alive; a token-bearing response is not a
+ * legacy match and is refused.
+ */
+export async function waitForLegacyHealth(
+  origin: string,
+  options: LegacyWaitForHealthOptions = {},
+): Promise<boolean> {
+  return waitForHealthWith(origin, options, isLegacyWatchdogHealth);
 }
 
 function isMissingFile(error: unknown): boolean {
